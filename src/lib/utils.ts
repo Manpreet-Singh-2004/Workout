@@ -23,3 +23,64 @@ export function fmtElapsed(totalSec: number) { const s = Math.max(0, Math.floor(
 export function completedOnly<T extends { sets: { isCompleted?: boolean }[] }>(exercises: T[]): T[] {
   return exercises.map(ex => ({ ...ex, sets: ex.sets.filter(s => s.isCompleted !== false) })).filter(ex => ex.sets.length > 0);
 }
+// R1: "previous performance" history must ignore zero-weight sets. Sessions saved
+// before the L6 fix contain invented completed sets at 0 kg for exercises that
+// were never actually performed; if those feed "Last time", prefill or the
+// next-weight suggestion, every new workout gets poisoned with "try 0 kg".
+// Only completed sets with real weight count as history.
+export function historySets<T extends { isCompleted?: boolean; weightKg?: number }>(sets: T[] | undefined): T[] {
+  return (sets || []).filter(s => s.isCompleted !== false && (s.weightKg || 0) > 0);
+}
+// R5a: collapse a measurement series to ONE point per local day (the last
+// record of the day wins) so same-day entries stop repeating the x-axis label.
+export function dailyPoints<T extends Record<string, any>>(list: T[], key: string, convert?: (v: number) => number): { date: string; value: number }[] {
+  const byDay = new Map<string, number>();
+  for (const m of list) { if (m[key] == null) continue; byDay.set(localDateKey(m.date), convert ? convert(m[key]) : m[key]); }
+  return [...byDay.entries()].map(([k, v]) => ({ date: new Date(k + "T12:00:00").toLocaleDateString(), value: v }));
+}
+// R5b: latest value PER FIELD across a history sorted ascending by date — a
+// weight-only log must not erase the last known waist / body-fat / etc.
+export function latestPerField<T extends Record<string, any>>(list: T[], fields: string[]): Record<string, { value: any; date: any } | undefined> {
+  const out: Record<string, { value: any; date: any } | undefined> = {};
+  for (const f of fields) out[f] = undefined;
+  for (let i = list.length - 1; i >= 0; i--) { const m = list[i];
+    for (const f of fields) { if (out[f] === undefined && m[f] != null) out[f] = { value: m[f], date: m.date }; } }
+  return out;
+}
+// L13b/R-adherence: missed planned days for a program schedule. Counting starts
+// at the LATER of (today - 28 days) and the program's creation date — days
+// before the program existed can never be "missed". A planned day counts as
+// missed when it is strictly before today and no session happened that day.
+export function missedPlannedDates(schedule: number[], createdAt: Date | string | null | undefined, sessionDays: Set<string>, today: Date = new Date()): string[] {
+  if (!schedule?.length) return [];
+  const t = new Date(today); t.setHours(0, 0, 0, 0);
+  const since = new Date(t); since.setDate(since.getDate() - 28);
+  const created = createdAt ? new Date(createdAt) : since; created.setHours(0, 0, 0, 0);
+  const from = created > since ? created : since;
+  const out: string[] = [];
+  for (let d = new Date(from); d < t; d.setDate(d.getDate() + 1)) {
+    if (schedule.includes(d.getDay()) && !sessionDays.has(localDateKey(d))) out.push(localDateKey(d));
+  }
+  return out;
+}
+// Plate calculator: greedy largest-first loading per side. Unit-agnostic —
+// target, bar and plates must all be in the same unit.
+export const PLATES_KG = [25, 20, 15, 10, 5, 2.5, 1.25, 0.5];
+export const PLATES_LBS = [45, 35, 25, 10, 5, 2.5, 1.25];
+export function plateCalc(target: number, bar: number, plates: number[]) {
+  if (!(target > bar)) return { perSide: [] as { plate: number; count: number }[], achieved: bar, remainder: Math.round((target - bar) * 100) / 100 };
+  let remaining = (target - bar) / 2;
+  const perSide: { plate: number; count: number }[] = [];
+  for (const p of plates) { const n = Math.floor((remaining + 1e-9) / p); if (n > 0) { perSide.push({ plate: p, count: n }); remaining = Math.round((remaining - n * p) * 1000) / 1000; } }
+  const loaded = perSide.reduce((a, x) => a + x.plate * x.count, 0);
+  const achieved = bar + 2 * loaded;
+  return { perSide, achieved, remainder: Math.round((target - achieved) * 100) / 100 };
+}
+// Warm-up calculator: percentage ramp before the working weight, rounded to
+// the nearest loadable step. Unit-agnostic (pass step in the same unit).
+export function warmupSets(working: number, step = 2.5) {
+  const round = (v: number) => Math.round(v / step) * step;
+  return [{ pct: 40, reps: 5 }, { pct: 60, reps: 3 }, { pct: 80, reps: 2 }]
+    .map(s => ({ ...s, weight: round(working * s.pct / 100) }))
+    .filter(s => s.weight > 0 && s.weight < working);
+}

@@ -1,4 +1,4 @@
-import { NextResponse } from "next/server"; import { connectDB } from "@/lib/mongodb"; import WorkoutSession from "@/models/WorkoutSession"; import Exercise from "@/models/Exercise"; import PersonalRecord from "@/models/PersonalRecord"; import Program from "@/models/Program"; import { getCurrentUserId } from "@/lib/auth"; import { localDateKey, localMonthKey } from "@/lib/utils";
+import { NextResponse } from "next/server"; import { connectDB } from "@/lib/mongodb"; import WorkoutSession from "@/models/WorkoutSession"; import Exercise from "@/models/Exercise"; import PersonalRecord from "@/models/PersonalRecord"; import Program from "@/models/Program"; import { getCurrentUserId } from "@/lib/auth"; import { localDateKey, localMonthKey, missedPlannedDates } from "@/lib/utils";
 function startOfWeek(d: Date) { const x = new Date(d); const day = (x.getDay()+6)%7; x.setHours(0,0,0,0); x.setDate(x.getDate()-day); return x; }
 export async function GET(req: Request) { const uid = await getCurrentUserId(); if(!uid) return NextResponse.json({error:"Unauthorized"},{status:401}); await connectDB();
   const sessions:any[] = await WorkoutSession.find({ userId: uid, status: "completed" }).sort({ startedAt: 1 }).lean();
@@ -35,14 +35,7 @@ export async function GET(req: Request) { const uid = await getCurrentUserId(); 
   let missed: { count: number; dates: string[]; programName?: string } = { count: 0, dates: [] };
   if (activeProgram?.schedule?.length) {
     const sessionDays = new Set(sessions.map(s => localDateKey(new Date(s.startedAt))));
-    const today = new Date(); today.setHours(0,0,0,0);
-    const since = new Date(today); since.setDate(since.getDate() - 28);
-    const created = activeProgram.createdAt ? new Date(activeProgram.createdAt) : since; created.setHours(0,0,0,0);
-    const from = created > since ? created : since;
-    const dates: string[] = [];
-    for (let d = new Date(from); d < today; d.setDate(d.getDate()+1)) {
-      if (activeProgram.schedule.includes(d.getDay()) && !sessionDays.has(localDateKey(d))) dates.push(localDateKey(d));
-    }
+    const dates = missedPlannedDates(activeProgram.schedule, activeProgram.createdAt, sessionDays);
     missed = { count: dates.length, dates: dates.slice(-8), programName: activeProgram.name };
   }
   return NextResponse.json({ totalWorkouts: sessions.length, totalVolume, weeklyPrimary, weeklySecondary, allTimePrimary, neglectedGroups, allGroups,

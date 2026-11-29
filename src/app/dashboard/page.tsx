@@ -1,4 +1,4 @@
-"use client"; import { useCallback, useEffect, useState } from "react"; import Link from "next/link"; import { fmtWeight, fmtDurationMin, localDateKey, localMonthKey, type Unit } from "@/lib/utils";
+"use client"; import { useCallback, useEffect, useState } from "react"; import Link from "next/link"; import { fmtWeight, fmtDurationMin, localDateKey, localMonthKey, missedPlannedDates, type Unit } from "@/lib/utils";
 const DAY_NAMES=["Sun","Mon","Tue","Wed","Thu","Fri","Sat"];
 export default function Dashboard(){ const [me,setMe]=useState<any>(undefined); const [a,setA]=useState<any>(null); const [sessions,setSessions]=useState<any[]>([]); const [programs,setPrograms]=useState<any[]>([]);
   const load = useCallback(()=>{ fetch("/api/auth/me").then(r=>r.json()).then(d=>setMe(d.user||null)).catch(()=>setMe(null)); fetch("/api/analytics").then(r=>r.json()).then(setA); fetch("/api/sessions").then(r=>r.json()).then(d=>setSessions(d.sessions||[])); fetch("/api/programs").then(r=>r.json()).then(d=>setPrograms(d.programs||[])); },[]);
@@ -16,15 +16,20 @@ export default function Dashboard(){ const [me,setMe]=useState<any>(undefined); 
   // L13a: heatmap data — every known group, zero-count ones included
   const heatGroups: string[] = a?.allGroups?.length ? a.allGroups : [...new Set([...Object.keys(a?.weeklyPrimary||{}), ...Object.keys(a?.weeklySecondary||{})])];
   const heatMax = Math.max(1, ...heatGroups.map(g=> (a?.weeklyPrimary?.[g]||0) + (a?.weeklySecondary?.[g]||0)));
-  // L13b: missed planned workouts, computed locally: active program schedule days in
-  // the last 4 weeks (or since program creation) strictly before today with no session.
+  // L13b: missed planned workouts, computed locally via the shared helper:
+  // counting starts at the LATER of (today - 28 days) and the program's
+  // creation date — days before the program existed cannot be missed.
   const active = programs.find((p:any)=>p.isActive) || (a?.missed?.programName ? programs.find((p:any)=>p.name===a.missed.programName) : null);
-  let missedDates: string[] = [];
-  if(active?.schedule?.length){ const today=new Date(); today.setHours(0,0,0,0); const since=new Date(today); since.setDate(since.getDate()-28);
-    const created=active.createdAt? new Date(active.createdAt): since; created.setHours(0,0,0,0); const from= created>since? created: since;
-    for(let d=new Date(from); d<today; d.setDate(d.getDate()+1)){ if(active.schedule.includes(d.getDay()) && !dateSet.has(localDateKey(d))) missedDates.push(localDateKey(d)); } }
+  const missedDates: string[] = active?.schedule?.length ? missedPlannedDates(active.schedule, active.createdAt, dateSet) : [];
+  // How many planned days have actually elapsed in the counting window? When
+  // zero have, "0 missed" must not claim "every scheduled day had a workout".
+  let plannedElapsed = 0;
+  if(active?.schedule?.length){ const t0=new Date(); t0.setHours(0,0,0,0); const since0=new Date(t0); since0.setDate(since0.getDate()-28);
+    const created0=active.createdAt? new Date(active.createdAt): since0; created0.setHours(0,0,0,0); const from0= created0>since0? created0: since0;
+    for(let d=new Date(from0); d<t0; d.setDate(d.getDate()+1)){ if(active.schedule.includes(d.getDay())) plannedElapsed++; } }
+  const trackingSince = active?.createdAt ? new Date(active.createdAt).toLocaleDateString() : null;
   return <div className="space-y-6"><h1 className="text-3xl font-bold">Hey, {me.name} 👋</h1>
-  <div className="grid gap-4 sm:grid-cols-4">{[["Current weight", me.currentWeightKg?fmtWeight(me.currentWeightKg,unit):"—"],["Goal", me.fitnessGoal],["Workouts (total)", a?.totalWorkouts??"—"],["This week", a?`${a.thisWeekCount} · ${a.weeklyStreak} wk streak`:"—"]].map(([k,v])=><div key={k as string} className="rounded-2xl border border-zinc-800 bg-zinc-900 p-4"><p className="text-xs text-zinc-400">{k}</p><p className="mt-1 text-xl font-bold capitalize">{v}</p></div>)}</div>
+  <div className="grid gap-4 sm:grid-cols-4">{[{k:"Current weight",v:me.currentWeightKg?fmtWeight(me.currentWeightKg,unit):"—"},{k:"Goal",v:me.fitnessGoal,cap:true},{k:"Workouts (total)",v:a?.totalWorkouts??"—"},{k:"This week",v:a?`${a.thisWeekCount} · ${a.weeklyStreak} wk streak`:"—"}].map(({k,v,cap})=>/* R5c: no blanket `capitalize` — it turned "81.5 kg" into "81.5 Kg" */<div key={k} className="rounded-2xl border border-zinc-800 bg-zinc-900 p-4"><p className="text-xs text-zinc-400">{k}</p><p className={`mt-1 text-xl font-bold ${cap?"capitalize":""}`}>{v}</p></div>)}</div>
   <div className="rounded-2xl border border-zinc-800 bg-zinc-900 p-5"><h2 className="font-bold">Muscle-group sets — this week (from {a?new Date(a.weekStart).toLocaleDateString():""})</h2>
   <p className="text-xs text-zinc-400 mt-1">Primary sets count in full. Secondary-muscle sets are counted separately, never merged in.</p>
   <div className="mt-3 space-y-2">{a&&Object.entries(a.weeklyPrimary||{}).map(([g,n]:any)=><div key={g} className="flex items-center gap-3 text-sm"><span className="w-24">{g}</span><div className="h-3 flex-1 rounded bg-zinc-800"><div className="h-3 rounded bg-orange-500" style={{width: Math.min(100,(n as number)*8)+"%"}}/></div><span>{n} primary sets</span></div>)}
@@ -37,8 +42,8 @@ export default function Dashboard(){ const [me,setMe]=useState<any>(undefined); 
     return <div key={g} className="rounded-xl p-3 text-sm" style={{ backgroundColor: total===0? "#27272a" : `rgba(249,115,22,${intensity})`, color: total===0? "#d4d4d8" : "#fff7ed" }}><p className="font-semibold">{g}</p><p className="text-xs">{total} sets{a?.weeklyPrimary?.[g]?` (${a.weeklyPrimary[g]} primary)`:""}</p></div>; })}
   {!heatGroups.length&&<p className="text-sm text-zinc-400">Seed the exercise library to see muscle groups here.</p>}</div></div>
   {active&&<div className="rounded-2xl border border-zinc-800 bg-zinc-900 p-5"><h2 className="font-bold">Adherence — {active.name}</h2>
-  <p className="mt-1 text-sm text-zinc-300">Planned days: {(active.schedule||[]).map((d:number)=>DAY_NAMES[d]).join(", ")||"—"} · <b className={missedDates.length?"text-amber-400":"text-emerald-400"}>{missedDates.length} missed</b> in the last 4 weeks</p>
-  {missedDates.length>0?<p className="mt-1 text-xs text-zinc-400">Recent missed: {missedDates.slice(-6).map(ds=>new Date(ds+"T12:00:00").toLocaleDateString(undefined,{weekday:"short",month:"short",day:"numeric"})).join(" · ")}</p>:<p className="mt-1 text-xs text-zinc-400">No missed planned days — every scheduled day had a workout. 🎉</p>}</div>}
+  <p className="mt-1 text-sm text-zinc-300">Planned days: {(active.schedule||[]).map((d:number)=>DAY_NAMES[d]).join(", ")||"—"} · <b className={missedDates.length?"text-amber-400":"text-emerald-400"}>{missedDates.length} missed</b> in the last 4 weeks{trackingSince?` · tracking since ${trackingSince} (this program's creation date — earlier days are never counted)`:""}</p>
+  {missedDates.length>0?<p className="mt-1 text-xs text-zinc-400">Recent missed: {missedDates.slice(-6).map(ds=>new Date(ds+"T12:00:00").toLocaleDateString(undefined,{weekday:"short",month:"short",day:"numeric"})).join(" · ")}</p>:plannedElapsed>0?<p className="mt-1 text-xs text-zinc-400">No missed planned days — every scheduled day had a workout. 🎉</p>:<p className="mt-1 text-xs text-zinc-400">No planned days have passed yet since this program was created{trackingSince?` on ${trackingSince}`:""} — nothing could be missed yet. Planned days only start counting once they are in the past.</p>}</div>}
   <div className="grid gap-4 sm:grid-cols-2"><div className="rounded-2xl border border-zinc-800 bg-zinc-900 p-5"><h2 className="font-bold mb-3">Calendar — {now.toLocaleString(undefined,{month:"long",year:"numeric"})}</h2>
     <div className="grid grid-cols-7 gap-1 text-center text-xs">{["M","T","W","T","F","S","S"].map((d,i)=><span key={i} className="text-zinc-400">{d}</span>)}{Array.from({length:firstDow}).map((_,i)=><span key={"b"+i}/>)}
     {Array.from({length:daysInMonth}).map((_,i)=>{ const ds=`${y}-${String(m+1).padStart(2,"0")}-${String(i+1).padStart(2,"0")}`; const hit=dateSet.has(ds); return <span key={i} className={`rounded py-1.5 ${hit?"bg-orange-600 font-bold text-white":"bg-zinc-800/50 text-zinc-300"}`}>{i+1}</span>; })}</div>

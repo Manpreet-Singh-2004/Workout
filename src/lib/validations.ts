@@ -10,7 +10,8 @@ export const profileSchema = z.object({ name: z.string().min(2).optional(), date
   fitnessGoal: z.enum(["muscle_gain","fat_loss","strength","maintenance"]).optional(),
   experienceLevel: z.enum(["beginner","intermediate","advanced"]).optional(),
   preferredUnit: z.enum(["kg","lbs"]).optional(), workoutDays: z.array(z.number().int().min(0).max(6)).optional(),
-  typicalDurationMin: z.number().int().positive().optional(), availableEquipment: z.array(z.string()).optional() });
+  typicalDurationMin: z.number().int().positive().optional(), availableEquipment: z.array(z.string()).optional(),
+  favoriteExerciseIds: z.array(z.string()).optional() });
 export const exerciseSchema = z.object({ name: z.string().min(2), targetMuscleGroup: z.string().min(1), majorTargetGroup: z.string().min(1),
   primaryMuscles: z.array(z.string()).default([]), secondaryMuscles: z.array(z.string()).default([]),
   equipment: z.string().optional(), difficulty: z.enum(["beginner","intermediate","advanced"]).default("beginner"),

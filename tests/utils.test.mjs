@@ -44,3 +44,54 @@ test("body composition payload: slip in lbs, blanks omitted", ()=> {
   const blank = compPayload({bf:"",fatMass:"",ffm:"",tbw:"",bmi:"",bmr:"",impedance:"",bodyType:""},"kg");
   assert.ok(Object.values(blank).every(v=>v===undefined));
 });
+// --- R1: previous-performance history ignores invented zero-weight sets ---
+const historySets = (sets)=> (sets||[]).filter(s=>s.isCompleted!==false && (s.weightKg||0)>0);
+const prevFor = (history, id)=>{ for(const s of history){ const ex=(s.exercises||[]).find(e=>e.exerciseId===id); if(!ex) continue; const real=historySets(ex.sets); if(real.length) return {...ex, sets: real}; } return null; };
+test("R1 zero-weight history is skipped for an older real session", ()=> {
+  const history=[ {exercises:[{exerciseId:"ohp", sets:[{weightKg:0,reps:8,isCompleted:true},{weightKg:0,reps:8,isCompleted:true}]}]},
+                  {exercises:[{exerciseId:"ohp", sets:[{weightKg:30,reps:8,isCompleted:true}]}]} ];
+  const prev=prevFor(history,"ohp"); assert.equal(prev.sets.length,1); assert.equal(prev.sets[0].weightKg,30);
+  assert.equal(prevFor([history[0]],"ohp"), null); // only invented history -> no previous performance at all
+});
+// --- R5a: one chart point per local day, last log of the day wins ---
+const localDateKey2 = (d)=>{ const x=new Date(d); return `${x.getFullYear()}-${String(x.getMonth()+1).padStart(2,"0")}-${String(x.getDate()).padStart(2,"0")}`; };
+const dailyPoints = (list,key,convert)=>{ const byDay=new Map(); for(const m of list){ if(m[key]==null) continue; byDay.set(localDateKey2(m.date), convert?convert(m[key]):m[key]); } return [...byDay.entries()].map(([k,v])=>({date:k, value:v})); };
+test("R5a same-day measurements collapse to one point (last wins)", ()=> {
+  const pts=dailyPoints([{date:new Date(2026,10,28,9),weightKg:81},{date:new Date(2026,10,28,19),weightKg:81.5},{date:new Date(2026,10,29,9),weightKg:82}],"weightKg");
+  assert.equal(pts.length,2); assert.equal(pts[0].value,81.5); assert.equal(pts[1].value,82);
+});
+// --- R5b: latest value per field survives a later weight-only log ---
+const latestPerField = (list,fields)=>{ const out={}; for(const f of fields) out[f]=undefined;
+  for(let i=list.length-1;i>=0;i--){ const m=list[i]; for(const f of fields){ if(out[f]===undefined && m[f]!=null) out[f]={value:m[f], date:m.date}; } } return out; };
+test("R5b weight-only log does not erase last known waist or body fat", ()=> {
+  const list=[{date:"d1",weightKg:81,waistCm:84,bodyFatPct:18},{date:"d2",weightKg:81.5}];
+  const lf=latestPerField(list,["weightKg","waistCm","bodyFatPct"]);
+  assert.equal(lf.weightKg.value,81.5); assert.equal(lf.waistCm.value,84); assert.equal(lf.waistCm.date,"d1"); assert.equal(lf.bodyFatPct.value,18);
+});
+// --- Adherence: counting starts at program creation, never before ---
+const missedPlannedDates = (schedule, createdAt, sessionDays, today)=>{ if(!schedule?.length) return [];
+  const t=new Date(today); t.setHours(0,0,0,0); const since=new Date(t); since.setDate(since.getDate()-28);
+  const created=createdAt? new Date(createdAt): since; created.setHours(0,0,0,0); const from= created>since? created: since;
+  const out=[]; for(let d=new Date(from); d<t; d.setDate(d.getDate()+1)){ if(schedule.includes(d.getDay()) && !sessionDays.has(localDateKey2(d))) out.push(localDateKey2(d)); } return out; };
+test("adherence: program created Sat Nov 28 has no missed days by Sun Nov 29", ()=> {
+  assert.deepEqual(missedPlannedDates([1,3,5], new Date(2026,10,28,18,0), new Set(["2026-11-28"]), new Date(2026,10,29,12,0)), []);
+});
+test("adherence: Mon/Wed/Fri program created Mon Nov 23, workouts only Sat -> 3 missed", ()=> {
+  assert.deepEqual(missedPlannedDates([1,3,5], new Date(2026,10,23,9,0), new Set(["2026-11-28"]), new Date(2026,10,29,12,0)), ["2026-11-23","2026-11-25","2026-11-27"]);
+});
+// --- Plate calculator ---
+const plateCalc = (target,bar,plates)=>{ if(!(target>bar)) return {perSide:[], achieved:bar, remainder:Math.round((target-bar)*100)/100};
+  let remaining=(target-bar)/2; const perSide=[]; for(const p of plates){ const n=Math.floor((remaining+1e-9)/p); if(n>0){ perSide.push({plate:p,count:n}); remaining=Math.round((remaining-n*p)*1000)/1000; } }
+  const loaded=perSide.reduce((a,x)=>a+x.plate*x.count,0); const achieved=bar+2*loaded; return {perSide, achieved, remainder:Math.round((target-achieved)*100)/100}; };
+test("plate calc: 100 kg on a 20 kg bar = 25+15 per side, exact", ()=> {
+  const r=plateCalc(100,20,[25,20,15,10,5,2.5,1.25,0.5]); assert.deepEqual(r.perSide,[{plate:25,count:1},{plate:15,count:1}]); assert.equal(r.achieved,100); assert.equal(r.remainder,0);
+});
+test("plate calc: unachievable target reports the shortfall", ()=> {
+  const r=plateCalc(100.7,20,[25,20,15,10,5,2.5,1.25,0.5]); assert.equal(r.achieved,100); assert.equal(r.remainder,0.7);
+});
+// --- Warm-up calculator ---
+const warmupSets = (working, step=2.5)=>{ const round=(v)=>Math.round(v/step)*step;
+  return [{pct:40,reps:5},{pct:60,reps:3},{pct:80,reps:2}].map(s=>({...s, weight:round(working*s.pct/100)})).filter(s=>s.weight>0 && s.weight<working); };
+test("warmup ramp: 100 kg -> 40x5, 60x3, 80x2", ()=> {
+  assert.deepEqual(warmupSets(100).map(s=>[s.weight,s.reps]), [[40,5],[60,3],[80,2]]);
+});
