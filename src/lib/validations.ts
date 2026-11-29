@@ -29,5 +29,11 @@ export const templateSchema = z.object({ programId: z.string().min(1), name: z.s
   exercises: z.array(z.object({ exerciseId: z.string().min(1), nameSnapshot: z.string().optional(), order: z.number().optional(), targetSets: z.number().int().positive().default(3),
     targetRepMin: z.number().int().positive().default(8), targetRepMax: z.number().int().positive().default(12), restSeconds: z.number().int().min(0).default(90), targetRPE: z.number().min(1).max(10).optional(), supersetGroup: z.string().optional() })).default([]) });
 export const measurementSchema = z.object({ date: z.coerce.date().optional(), weightKg: z.number().positive().max(1000), bodyFatPct: z.number().min(0).max(100).optional(),
+  // bodyFatPercent is accepted as an alias for the stored bodyFatPct field.
+  bodyFatPercent: z.number().min(0).max(100).optional(),
+  fatMassKg: z.number().positive().max(1000).optional(), fatFreeMassKg: z.number().positive().max(1000).optional(),
+  totalBodyWaterKg: z.number().positive().max(1000).optional(), bmi: z.number().positive().max(200).optional(),
+  bmrKcal: z.number().positive().max(20000).optional(), impedanceOhms: z.number().positive().max(10000).optional(),
+  bodyType: z.string().max(50).optional(),
   waistCm: z.number().positive().optional(), chestCm: z.number().positive().optional(), armCm: z.number().positive().optional(),
   thighCm: z.number().positive().optional(), hipCm: z.number().positive().optional(), notes: z.string().optional(), photoUrl: z.string().optional() });

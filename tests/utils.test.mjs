@@ -22,3 +22,25 @@ test("L6 unticked sets and untouched exercises are dropped", ()=> { const out=co
 // --- (f): sub-minute completed workout shows <1m ---
 const fmtDurationMin = (min)=>{ if(min==null) return ""; if(min<=0) return "<1m"; if(min<60) return `${min}m`; const h=Math.floor(min/60), r=min%60; return r? `${h}h ${r}m` : `${h}h`; };
 test("(f) fmtDurationMin: 0 -> <1m, 45 -> 45m, 90 -> 1h 30m", ()=> { assert.equal(fmtDurationMin(0),"<1m"); assert.equal(fmtDurationMin(45),"45m"); assert.equal(fmtDurationMin(90),"1h 30m"); });
+// --- Body composition (TANITA slip): mass fields convert lbs -> kg for storage ---
+test("body composition slip values convert to kg storage", ()=> {
+  assert.equal(unitToKg(150.2,"lbs"), 68.1);   // weight
+  assert.equal(unitToKg(13.8,"lbs"), 6.3);     // fat mass
+  assert.equal(unitToKg(136.4,"lbs"), 61.9);   // fat-free mass (FFM)
+  assert.equal(unitToKg(99.8,"lbs"), 45.3);    // total body water (TBW)
+  // fat mass + FFM should reconstruct body weight within rounding
+  assert.ok(Math.abs((unitToKg(13.8,"lbs")+unitToKg(136.4,"lbs")) - unitToKg(150.2,"lbs")) <= 0.2);
+  // kg users store values unchanged
+  assert.equal(unitToKg(6.3,"kg"), 6.3);
+});
+// Mirror of the Progress form payload builder for the new fields:
+// blanks become undefined (field omitted), mass fields go through unitToKg.
+const compPayload = (f,u)=>{ const num=(v)=>v?Number(v):undefined; const mass=(v)=>v?unitToKg(Number(v),u):undefined;
+  return { bodyFatPct:num(f.bf), fatMassKg:mass(f.fatMass), fatFreeMassKg:mass(f.ffm), totalBodyWaterKg:mass(f.tbw),
+    bmi:num(f.bmi), bmrKcal:num(f.bmr), impedanceOhms:num(f.impedance), bodyType:f.bodyType||undefined }; };
+test("body composition payload: slip in lbs, blanks omitted", ()=> {
+  const p = compPayload({bf:"9.2",fatMass:"13.8",ffm:"136.4",tbw:"99.8",bmi:"23.5",bmr:"1716",impedance:"471",bodyType:"Athletic"},"lbs");
+  assert.deepEqual(p, { bodyFatPct:9.2, fatMassKg:6.3, fatFreeMassKg:61.9, totalBodyWaterKg:45.3, bmi:23.5, bmrKcal:1716, impedanceOhms:471, bodyType:"Athletic" });
+  const blank = compPayload({bf:"",fatMass:"",ffm:"",tbw:"",bmi:"",bmr:"",impedance:"",bodyType:""},"kg");
+  assert.ok(Object.values(blank).every(v=>v===undefined));
+});
