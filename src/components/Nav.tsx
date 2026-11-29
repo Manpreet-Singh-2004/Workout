@@ -1,9 +1,15 @@
 "use client";
-import Link from "next/link"; import { useEffect, useState } from "react"; import { Dumbbell, Menu, X } from "lucide-react";
+import Link from "next/link"; import { useEffect, useState } from "react"; import { usePathname } from "next/navigation"; import { Dumbbell, Menu, X } from "lucide-react";
 import { WORKOUT_DRAFT_KEY } from "@/lib/utils";
 const LINKS = [["/dashboard","Dashboard"],["/exercises","Exercises"],["/programs","Programs"],["/workouts","Workouts"],["/templates","Templates"],["/progress","Progress"],["/settings","Settings"]] as const;
 export default function Nav(){ const [user,setUser]=useState<any>(undefined); const [open,setOpen]=useState(false);
   useEffect(()=>{ fetch("/api/auth/me").then(r=>r.json()).then(d=>setUser(d.user||null)).catch(()=>setUser(null)); },[]);
+  // App shell: <main id="app-scroll"> is the scroll container now and the
+  // window itself never scrolls, so Next's window scroll-to-top on route
+  // changes would leave the previous page's scroll position in place.
+  // Reset the real scroll container on every pathname change instead.
+  const pathname = usePathname();
+  useEffect(()=>{ document.getElementById("app-scroll")?.scrollTo(0, 0); },[pathname]);
   async function logout(){ // C1: signing out clears any in-progress workout draft on this device, so the next person who signs in here never inherits it
     try { for(let i=localStorage.length-1;i>=0;i--){ const k=localStorage.key(i); if(k && k.startsWith(WORKOUT_DRAFT_KEY)) localStorage.removeItem(k); } } catch {}
     await fetch("/api/auth/logout",{method:"POST"}); location.href="/"; }
@@ -11,9 +17,13 @@ export default function Nav(){ const [user,setUser]=useState<any>(undefined); co
   // M1: on phones the full link row overflowed the header and half the app was
   // unreachable (no hamburger). Now: one slim header row with a menu button on
   // small screens; the links open in a full-width panel under the header and
-  // close on tap. Desktop keeps the inline row. The slimmer single-row header
-  // also stops the sticky header from half-hiding content scrolled under it.
-  return <header className="sticky top-0 z-40 border-b border-zinc-800 bg-zinc-950">
+  // close on tap. Desktop keeps the inline row.
+  // Re-test #7: the header is deliberately NOT sticky any more. It is a plain
+  // flex child of the 100dvh app shell (layout.tsx) and <main> below it is
+  // the only scroll container, so page content can never slide under it —
+  // the old sticky header sat inside the document scrollport and covered
+  // whatever scrolled beneath it, which no scroll-padding could fix.
+  return <header className="flex-none border-b border-zinc-800 bg-zinc-950">
     <div className="mx-auto flex max-w-6xl items-center gap-3 px-4 py-3">
       <Link href="/" className="flex shrink-0 items-center gap-2 font-bold text-lg"><Dumbbell className="text-orange-500"/> ForgeTrack</Link>
       <nav className="ml-auto hidden items-center gap-3 whitespace-nowrap text-sm text-zinc-200 md:flex">

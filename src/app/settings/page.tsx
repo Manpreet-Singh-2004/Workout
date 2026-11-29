@@ -1,4 +1,4 @@
-"use client"; import { useEffect, useState } from "react"; import Link from "next/link"; import { kgToUnit, unitToKg, fmtWeight, type Unit } from "@/lib/utils";
+"use client"; import { useEffect, useState } from "react"; import Link from "next/link"; import { kgToUnit, unitToKg, fmtWeight, settingsWeightNote, type Unit } from "@/lib/utils";
 const DAYS=["Sun","Mon","Tue","Wed","Thu","Fri","Sat"];
 export default function Settings(){ const [f,setF]=useState<any>(null); const [status,setStatus]=useState<"loading"|"in"|"out">("loading"); const [msg,setMsg]=useState(""); const [saving,setSaving]=useState(false);
   const [a,setA]=useState<any>(null); // S2: the user's own analytics, shown here in the profile
@@ -40,7 +40,9 @@ export default function Settings(){ const [f,setF]=useState<any>(null); const [s
   <label className="block text-sm text-zinc-300">Typical workout duration (minutes)<input type="number" className="mt-1 w-full rounded bg-zinc-800 p-3" placeholder="e.g. 60" value={f.typicalDurationMin} onChange={C("typicalDurationMin")}/></label>
   <label className="block text-sm text-zinc-300">Available equipment<input className="mt-1 w-full rounded bg-zinc-800 p-3" placeholder="Comma separated" value={f.availableEquipment} onChange={C("availableEquipment")}/><span className="mt-1 block text-xs text-zinc-500">Comma separated, e.g. Barbell, Dumbbells, Cable Machine</span></label>
   <button disabled={saving} className="w-full rounded bg-orange-600 py-3 font-semibold text-white disabled:opacity-50">{saving?"Saving…":"Save profile"}</button>{msg&&<p className="text-sm text-emerald-400">{msg}</p>}
-  <p className="text-xs text-zinc-400">Weight is shown and entered in {unit}; it is stored in kg.</p></form>
+  {/* D4: single-string note from utils — the JSX-fragment version rendered
+      with fragile spacing ("inlbs"/"inkg" on some reads). */}
+  <p className="text-xs text-zinc-400">{settingsWeightNote(unit)}</p></form>
   {/* S2: analytics in the profile — same numbers as the Dashboard, where your identity is */}
   <div className="space-y-3 rounded-2xl border border-zinc-800 bg-zinc-900 p-6"><h2 className="text-xl font-bold">Your analytics</h2>
   {!a&&<p className="text-sm text-zinc-400">Loading your analytics…</p>}

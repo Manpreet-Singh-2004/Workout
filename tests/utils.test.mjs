@@ -17,7 +17,8 @@ execFileSync(process.execPath, [path.join(root, "node_modules", "typescript", "b
 const { epley1RM, suggestNextWeight, kgToUnit, unitToKg, localDateKey, completedOnly,
   fmtDurationMin, historySets, dailyPoints, latestPerField, missedPlannedDates,
   plateCalc, PLATES_KG, warmupSets, dedupePRs, serializeDraft, parseDraft,
-  clampSetInput, draftKeyFor, WORKOUT_DRAFT_KEY, WORKOUT_DRAFT_TTL_MS } =
+  clampSetInput, draftKeyFor, WORKOUT_DRAFT_KEY, WORKOUT_DRAFT_TTL_MS,
+  convertUnitValue, convertUnitString, workoutsHint, settingsWeightNote, progressWeightNote } =
   await import(pathToFileURL(path.join(outDir, "utils.js")).href);
 
 test("Epley 1RM: 60x8", () => assert.equal(epley1RM(60, 8), 76));
@@ -270,4 +271,60 @@ test("imported seed data: complete, deduped, hierarchy-resolving", () => {
   assert.equal(parentNameOf("Front Delts"), "Shoulders");
   assert.equal(parentNameOf("Side Delts"), "Shoulders");
   assert.ok(MUSCLE_GROUPS.some((g) => g.name === "Forearms" && g.parentSlug === null));
+});
+// --- Re-test #7 / D5: calculator values CONVERT on a unit switch -----------
+test("D5 convertUnitValue converts numbers, never just relabels", () => {
+  assert.equal(convertUnitValue(225, "lbs", "kg"), 102.1); // Moonshine's case: 225 lbs -> ~102 kg
+  assert.equal(convertUnitValue(45, "lbs", "kg"), 20.4);   // the warm-up 45 lbs case
+  assert.equal(convertUnitValue(100, "kg", "lbs"), 220.5);
+  assert.equal(convertUnitValue(100, "kg", "kg"), 100);    // same unit: identity
+  assert.equal(convertUnitValue(225, "lbs", "lbs"), 225);
+  assert.equal(convertUnitValue(NaN, "lbs", "kg"), NaN);   // non-finite passes through untouched
+});
+test("D5 convertUnitString: blanks stay blank, junk passes through, round trip holds", () => {
+  assert.equal(convertUnitString("225", "lbs", "kg"), "102.1");
+  assert.equal(convertUnitString("", "lbs", "kg"), "");
+  assert.equal(convertUnitString("abc", "lbs", "kg"), "abc");
+  assert.equal(convertUnitString("100", "kg", "kg"), "100");
+  // Round trip can drift by the helpers' 0.1 rounding step, never by a relabel.
+  assert.ok(Math.abs(Number(convertUnitString(convertUnitString("225", "lbs", "kg"), "kg", "lbs")) - 225) <= 0.1);
+});
+// --- Re-test #7 / D3: the workouts hint can only name the LOADED unit ------
+test("D3 hint names no unit before the preference loads, the loaded unit after", () => {
+  const before = workoutsHint(false, "lbs");
+  assert.ok(!before.includes("(kg)") && !before.includes("(lbs)")); // never the default "kg" again
+  assert.ok(workoutsHint(true, "lbs").includes("preferred unit (lbs)"));
+  assert.ok(workoutsHint(true, "kg").includes("preferred unit (kg)"));
+  assert.ok(workoutsHint(true, "lbs").startsWith("Only sets you tick ✓ are saved."));
+});
+// --- Re-test #7 / D4: unit notes are single strings with real spaces -------
+test("D4 settings/progress notes always render 'in kg' / 'in lbs' with the space", () => {
+  assert.equal(settingsWeightNote("kg"), "Weight is shown and entered in kg; it is stored in kg.");
+  assert.equal(settingsWeightNote("lbs"), "Weight is shown and entered in lbs; it is stored in kg.");
+  assert.ok(progressWeightNote("kg").startsWith("Weight, fat mass, FFM and TBW are entered in kg and stored in kg."));
+  assert.ok(progressWeightNote("lbs").startsWith("Weight, fat mass, FFM and TBW are entered in lbs and stored in kg."));
+  for (const u of ["kg", "lbs"]) for (const s of [settingsWeightNote(u), progressWeightNote(u), workoutsHint(true, u)])
+    assert.ok(!s.includes("inkg") && !s.includes("inlbs"), `no glued unit in: ${s}`);
+});
+// --- Re-test #7: page-level strings the live test checks -------------------
+// These live in page components, not utils, so guard them at the source: the
+// template placeholder wording, and the pages actually USING the single-
+// string note/hint builders (a revert to JSX fragments would regress D3/D4).
+test("re-test #7 page strings: placeholder + note builders wired in", () => {
+  const workoutsSrc = readCompiled(path.join(root, "src", "app", "workouts", "page.tsx"), "utf8");
+  assert.ok(workoutsSrc.includes("Start from a template (recommended)…"));
+  assert.ok(workoutsSrc.includes("workoutsHint(unitLoaded, unit)"));
+  assert.ok(workoutsSrc.includes("convertUnitString(v, prev, unit)")); // D5 conversion is wired, not just present in utils
+  assert.ok(workoutsSrc.includes('cache:"no-store"'));                  // D2 history refetch bypasses cache
+  assert.ok(workoutsSrc.includes("d.session"));                          // D2 saved session inserted from the POST response
+  const settingsSrc = readCompiled(path.join(root, "src", "app", "settings", "page.tsx"), "utf8");
+  assert.ok(settingsSrc.includes("settingsWeightNote(unit)"));
+  const progressSrc = readCompiled(path.join(root, "src", "app", "progress", "page.tsx"), "utf8");
+  assert.ok(progressSrc.includes("progressWeightNote(unit)"));
+  // Sticky-header fix is structural: the header must NOT be sticky and main
+  // must be the scroll container (a revert reintroduces the clipping).
+  const navSrc = readCompiled(path.join(root, "src", "components", "Nav.tsx"), "utf8");
+  assert.ok(!navSrc.includes("sticky top-0")); // the header class must not be sticky (the word survives in comments)
+  const layoutSrc = readCompiled(path.join(root, "src", "app", "layout.tsx"), "utf8");
+  assert.ok(layoutSrc.includes('id="app-scroll"') && layoutSrc.includes("overflow-y-auto") && layoutSrc.includes("h-dvh"));
 });

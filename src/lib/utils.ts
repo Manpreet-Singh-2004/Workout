@@ -13,6 +13,37 @@ export type Unit = "kg"|"lbs";
 export function kgToUnit(kg: number, unit: Unit) { return unit === "lbs" ? Math.round(kg*2.20462*10)/10 : kg; }
 export function unitToKg(v: number, unit: Unit) { return unit === "lbs" ? Math.round((v/2.20462)*10)/10 : v; }
 export function fmtWeight(kg: number, unit: Unit) { return `${kgToUnit(kg, unit)} ${unit}`; }
+// D5: converting a number between units — the ONLY safe way to change the
+// unit a value is expressed in. Carrying the number across a unit switch and
+// just swapping its label silently changes what it means (a 225 lbs target
+// relabelled "225 kg" is a different, much heavier target).
+export function convertUnitValue(v: number, from: Unit, to: Unit): number {
+  if (from === to || !Number.isFinite(v)) return v;
+  return kgToUnit(unitToKg(v, from), to);
+}
+export function convertUnitString(v: string, from: Unit, to: Unit): string {
+  if (v === "" || from === to) return v;
+  const n = Number(v);
+  return Number.isFinite(n) ? String(convertUnitValue(n, from, to)) : v;
+}
+// D3/D4: unit-bearing notes are built as SINGLE strings here instead of being
+// assembled in JSX from text fragments around a {unit} expression. The JSX
+// assembly was whitespace-fragile (Moonshine read the Settings note as both
+// "in kg" and "inkg"), and the workouts hint cheerfully rendered the
+// hard-coded default unit ("kg") before the real preference had loaded —
+// D3's stale "(kg)" for an lbs user after a draft restore. The hint therefore
+// takes unitLoaded and names NO unit until the preference has actually
+// loaded; after that it always renders the loaded preference.
+export function workoutsHint(unitLoaded: boolean, unit: Unit): string {
+  const unitBit = unitLoaded ? ` (${unit})` : "";
+  return `Only sets you tick ✓ are saved. Weights are entered in your preferred unit${unitBit} and stored normalised in kg. Your in-progress workout is auto-saved on this device as you go, so a reload or closed tab will not lose it.`;
+}
+export function settingsWeightNote(unit: Unit): string {
+  return `Weight is shown and entered in ${unit}; it is stored in kg.`;
+}
+export function progressWeightNote(unit: Unit): string {
+  return `Weight, fat mass, FFM and TBW are entered in ${unit} and stored in kg. Photo upload/storage is not built yet — paste a photo URL for now; photos below can be compared by date.`;
+}
 // L10: day/month keys from LOCAL date components (never toISOString, which is UTC).
 export function localDateKey(d: Date | string) { const x = new Date(d); return `${x.getFullYear()}-${String(x.getMonth()+1).padStart(2,"0")}-${String(x.getDate()).padStart(2,"0")}`; }
 export function localMonthKey(d: Date | string) { return localDateKey(d).slice(0,7); }

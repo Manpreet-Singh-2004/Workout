@@ -15,19 +15,30 @@
   --font-mono: var(--font-geist-mono);
 }
 
-html {
-  /* M1 leftover: the sticky header (~73px) overlapped rows that the browser
-     scrolled into view (focused fields, anchored content). Reserve space
-     above the scroll position so content lands BELOW the header. */
-  scroll-padding-top: 5.5rem;
+/* Sticky-header clipping — root cause and real fix (re-test #7):
+   The header used to be position:sticky INSIDE the document scrollport, and
+   the attempted fix was scroll-padding-top here plus scroll-mt on cards.
+   That could never work: scroll-padding/scroll-margin only change where
+   scroll-INTO-VIEW operations (focus, fragments, scrollIntoView) land —
+   they do nothing for the resting position of an ordinary manual scroll,
+   so content still slid under the stuck header wherever scrolling stopped.
+   The header's height is not even constant (the mobile menu expands it),
+   so no single padding value could ever be right either.
+   The fix is structural: the page is a 100dvh flex column (layout.tsx),
+   the header is a plain non-scrolling flex child, and <main id="app-scroll">
+   is the ONLY scroll container. Its scrollport starts below the header, so
+   content physically cannot slide under the header on any page. The small
+   scroll-padding below is now just a comfort gap for focus scrolls WITHIN
+   main (e.g. tabbing to a field), not a header offset. */
+#app-scroll {
+  scroll-padding-top: 1rem;
 }
 
 body {
   background: var(--background);
   color: var(--foreground);
   font-family: Arial, Helvetica, sans-serif;
-  /* M2 safety net: no page-level sideways scrolling on phones. `clip` (unlike
-     `hidden`) does not break position: sticky for the header. */
+  /* M2 safety net: no page-level sideways scrolling on phones. */
   overflow-x: clip;
 }
 

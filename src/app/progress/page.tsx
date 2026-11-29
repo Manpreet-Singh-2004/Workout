@@ -1,4 +1,4 @@
-"use client"; import { useEffect, useState } from "react"; import { LineChart, Line, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid } from "recharts"; import { kgToUnit, unitToKg, fmtWeight, dailyPoints, latestPerField, type Unit } from "@/lib/utils";
+"use client"; import { useEffect, useState } from "react"; import { LineChart, Line, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid } from "recharts"; import { kgToUnit, unitToKg, fmtWeight, dailyPoints, latestPerField, progressWeightNote, type Unit } from "@/lib/utils";
 export default function Progress(){ const [list,setList]=useState<any[]>([]); const [prs,setPrs]=useState<any[]>([]); const [unit,setUnit]=useState<Unit>("kg");
   const [loaded,setLoaded]=useState(false); // R3: no empty states until data has actually loaded
   const emptyForm={weight:"",bf:"",fatMass:"",ffm:"",tbw:"",bmi:"",bmr:"",impedance:"",bodyType:"",waist:"",chest:"",arm:"",thigh:"",hip:"",photoUrl:""};
@@ -42,7 +42,8 @@ export default function Progress(){ const [list,setList]=useState<any[]>([]); co
     <input className="rounded bg-zinc-800 p-3" placeholder="Arm (cm)" value={f.arm} onChange={C("arm")}/><input className="rounded bg-zinc-800 p-3" placeholder="Thigh (cm)" value={f.thigh} onChange={C("thigh")}/>
     <input className="rounded bg-zinc-800 p-3" placeholder="Hip (cm)" value={f.hip} onChange={C("hip")}/><input className="rounded bg-zinc-800 p-3" placeholder="Progress photo URL" value={f.photoUrl} onChange={C("photoUrl")}/></div>
     <button disabled={saving} className="rounded bg-orange-600 px-5 py-2.5 font-semibold text-white disabled:opacity-50">{saving?"Saving…":"Log measurement"}</button>{msg&&<p className="text-sm text-emerald-400">{msg}</p>}
-    <p className="text-xs text-zinc-500">Weight, fat mass, FFM and TBW are entered in {unit} and stored in kg. Photo upload/storage is not built yet — paste a photo URL for now; photos below can be compared by date.</p></form>
+    {/* D4: single-string note from utils, same fix as the Settings note. */}
+    <p className="text-xs text-zinc-500">{progressWeightNote(unit)}</p></form>
   {!loaded&&<p className="rounded-2xl border border-zinc-800 bg-zinc-900 p-4 text-sm text-zinc-300">Loading your progress…</p>}
   {latest&&<div className="rounded-2xl border border-zinc-800 bg-zinc-900 p-5"><h2 className="font-bold">Latest measurements — latest value per field</h2><p className="mt-1 text-xs text-zinc-400">Each value is your most recent reading for that field, with the date you logged it — logging weight alone no longer hides the rest.</p>
     <div className="mt-3 flex flex-wrap gap-2">{chips.map(c=><span key={c.label} className="rounded-full bg-zinc-800 px-3 py-1.5 text-sm text-zinc-200">{c.label} <b>{c.text}</b> <span className="text-xs text-zinc-400">· {new Date(c.date).toLocaleDateString()}</span></span>)}</div>
