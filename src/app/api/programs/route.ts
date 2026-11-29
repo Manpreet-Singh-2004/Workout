@@ -1,0 +1,3 @@
+import { NextResponse } from "next/server"; import { connectDB } from "@/lib/mongodb"; import Program from "@/models/Program"; import { getCurrentUserId } from "@/lib/auth";
+export async function GET() { const uid = await getCurrentUserId(); if(!uid) return NextResponse.json({error:"Unauthorized"},{status:401}); await connectDB(); return NextResponse.json({ programs: await Program.find({ userId: uid }).sort({ createdAt: -1 }) }); }
+export async function POST(req: Request) { const uid = await getCurrentUserId(); if(!uid) return NextResponse.json({error:"Unauthorized"},{status:401}); await connectDB(); const b = await req.json(); const p = await Program.create({ ...b, userId: uid }); return NextResponse.json({ program: p }, { status: 201 }); }
