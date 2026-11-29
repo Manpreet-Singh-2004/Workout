@@ -1,5 +1,5 @@
 "use client"; import { useEffect, useMemo, useRef, useState } from "react"; import { useSearchParams } from "next/navigation"; import { Suspense } from "react";
-import { kgToUnit, unitToKg, fmtWeight, fmtDurationMin, fmtElapsed, suggestNextWeight, historySets, plateCalc, warmupSets, PLATES_KG, PLATES_LBS, type Unit } from "@/lib/utils";
+import { kgToUnit, unitToKg, fmtWeight, fmtDurationMin, fmtElapsed, suggestNextWeight, historySets, plateCalc, warmupSets, PLATES_KG, PLATES_LBS, WORKOUT_DRAFT_KEY, serializeDraft, parseDraft, type Unit } from "@/lib/utils";
 type SetRow={weight:number;reps:number;type:string;rpe:string;restSeconds:number;done:boolean};
 type ExRow={exerciseId:string;nameSnapshot:string;targetRepMax:number;supersetGroup?:string;sets:SetRow[]};
 type RestState={endsAt:number;totalSec:number;label:string}|null;
@@ -21,6 +21,24 @@ function Inner(){ const sp = useSearchParams();
     fetch("/api/templates").then(r=>r.json()).then(d=>setTemplates(d.templates||[])); fetch("/api/programs").then(r=>r.json()).then(d=>setPrograms(d.programs||[]));
     fetch("/api/auth/me").then(r=>r.json()).then(d=>{ if(d.user?.preferredUnit) setUnit(d.user.preferredUnit); setUnitLoaded(true); setAuthState(d.user?"in":"out"); }).catch(()=>{ setUnitLoaded(true); setAuthState("out"); }); }
   useEffect(load,[]);
+  // N5: persist the in-progress workout as a local draft. Restore runs once on
+  // mount (unless a template link is being followed — that action wins), every
+  // later change re-saves, and finishing or discarding clears it. A reload or
+  // an accidental tab close on the phone no longer wipes unsaved work.
+  const draftUnitRef = useRef<Unit|null>(null);
+  const draftSaveSkipRef = useRef(true);
+  useEffect(()=>{ if(sp.get("template")) return; try { const d=parseDraft(localStorage.getItem(WORKOUT_DRAFT_KEY));
+    if(d && d.rows.length){ setTitle(d.title); setRows(d.rows); setTemplateId(d.templateId); setProgramId(d.programId); setStartedAt(d.startedAt); draftUnitRef.current=d.unit;
+      setMsg("Restored your in-progress workout from this device — it is kept saved here as you go. Finish to save it, or Discard to clear it."); } } catch {} },[]);
+  // If the draft was logged in the other unit, convert its weights once the
+  // real unit preference arrives so the numbers stay true.
+  useEffect(()=>{ if(unitLoaded && draftUnitRef.current && draftUnitRef.current!==unit){ const from=draftUnitRef.current;
+    setRows(prev=>prev.map(r=>({ ...r, sets: r.sets.map(s=>({ ...s, weight: kgToUnit(unitToKg(s.weight||0, from), unit) })) }))); draftUnitRef.current=unit; } },[unitLoaded,unit]);
+  useEffect(()=>{ if(draftSaveSkipRef.current){ draftSaveSkipRef.current=false; return; }
+    try { if(!rows.length) localStorage.removeItem(WORKOUT_DRAFT_KEY);
+      else localStorage.setItem(WORKOUT_DRAFT_KEY, serializeDraft({ title, templateId, programId, startedAt, unit, rows })); } catch {} },[rows,title,templateId,programId,startedAt,unit]);
+  function discard(){ setRows([]); setStartedAt(null); setTemplateId(""); setProgramId(""); setRest(null); draftUnitRef.current=null; appliedTemplateRef.current="";
+    try { localStorage.removeItem(WORKOUT_DRAFT_KEY); } catch {} setMsg("Workout discarded — nothing was saved."); }
   // Elapsed timer: tick every second while a workout is in progress
   useEffect(()=>{ if(!startedAt){ setElapsed(0); return; } const update=()=>setElapsed(Math.max(0,Math.floor((Date.now()-new Date(startedAt).getTime())/1000))); update(); const iv=setInterval(update,1000); return ()=>clearInterval(iv); },[startedAt]);
   // Rest countdown: tick every 250ms from endsAt so it lands on 0 cleanly
@@ -62,7 +80,7 @@ function Inner(){ const sp = useSearchParams();
       exercises: keptRows.map((x,i)=>({ exerciseId:x.exerciseId, nameSnapshot:x.nameSnapshot, order:i, sets:x.sets.map((s,j)=>({ setNumber:j+1, weightKg: unitToKg(s.weight||0, unit), reps:s.reps||0, type:s.type, rpe:s.rpe?Number(s.rpe):undefined, restSeconds:s.restSeconds, isCompleted:true })) })) };
     try { const r=await fetch("/api/sessions",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)}); const d=await r.json();
       // L12: the PR count shown is the server's actual created count (d.newPRs).
-      if(r.ok){ setMsg(`Workout saved (${fmtDurationMin(durationMin)})${d.newPRs?` — ${d.newPRs} new PR record${d.newPRs>1?"s":""} across all metrics!`:""}`); setRows([]); setStartedAt(null); setTemplateId(""); setRest(null); appliedTemplateRef.current=""; load(); }
+      if(r.ok){ setMsg(`Workout saved (${fmtDurationMin(durationMin)})${d.newPRs?` — ${d.newPRs} new PR record${d.newPRs>1?"s":""} across all metrics!`:""}`); setRows([]); setStartedAt(null); setTemplateId(""); setRest(null); appliedTemplateRef.current=""; draftUnitRef.current=null; try { localStorage.removeItem(WORKOUT_DRAFT_KEY); } catch {} load(); }
       else setMsg(d.error||"Login required to save workouts."); } finally { setSaving(false); } }
   const suggestionFor = useMemo(()=> (row:ExRow)=>{ const prev=prevFor(row.exerciseId); if(!prev) return null; const working=(prev.sets||[]).filter((s:any)=>s.type!=="warmup"); if(!working.length) return null; return suggestNextWeight(working.map((s:any)=>({weightKg:s.weightKg,reps:s.reps})), row.targetRepMax); },[history]);
   // Calculators (plate loading + warm-up ramp), computed in the user's unit.
@@ -70,12 +88,18 @@ function Inner(){ const sp = useSearchParams();
   const barDefault = unit==="kg"? 20 : 45;
   const plates = plateCalc(Number(calcTarget)||0, Number(calcBar)||barDefault, unit==="kg"?PLATES_KG:PLATES_LBS);
   const warm = warmupSets(Number(calcWork)||0, unit==="kg"?2.5:5);
+  // N7: calculators showed inputs only on first load and no results until a
+  // value was edited. Seed sensible defaults (in the user's unit) as soon as
+  // the unit is known, so results are on screen immediately; fields the user
+  // has already typed in are never overwritten.
+  useEffect(()=>{ if(!unitLoaded) return; const t = unit==="kg" ? "100" : "225";
+    setCalcTarget(v=> v==="" ? t : v); setCalcBar(v=> v==="" ? String(barDefault) : v); setCalcWork(v=> v==="" ? t : v); },[unitLoaded, unit]);
   return <div className="space-y-6"><h1 className="text-3xl font-bold">Workouts</h1>
   {authState==="loading"&&<p className="rounded-2xl border border-zinc-800 bg-zinc-900 p-4 text-sm text-zinc-300">Loading your workout…</p>}
   {authState==="out"&&<p className="rounded-2xl border border-zinc-800 bg-zinc-900 p-4 text-sm text-zinc-300">You are not logged in — you can plan a workout here, but saving requires login.</p>}
   <div className="rounded-2xl border border-zinc-800 bg-zinc-900 p-5 space-y-4"><h2 className="font-bold">Live workout</h2>
-  <div className="grid gap-3 sm:grid-cols-2"><select className="rounded bg-zinc-800 p-3" value={templateId} onChange={e=>applyTemplate(e.target.value)}><option value="">Start from a template (recommended)…</option>{templates.map((t:any)=><option key={t._id} value={t._id}>{t.name} — {programs.find((p:any)=>p._id===t.programId)?.name||"Program"}</option>)}</select>
-  <select className="rounded bg-zinc-800 p-3" defaultValue="" onChange={e=>addExercise(e.target.value)}><option value="" disabled>+ Add exercise (blank workout)</option>{exercises.map((e:any)=><option key={e._id} value={e._id}>{e.name} — {e.majorTargetGroup}</option>)}</select></div>
+  <div className="grid gap-3 sm:grid-cols-2"><select className="w-full min-w-0 max-w-full rounded bg-zinc-800 p-3" value={templateId} onChange={e=>applyTemplate(e.target.value)}><option value="">Start from a template (recommended)…</option>{templates.map((t:any)=><option key={t._id} value={t._id}>{t.name} — {programs.find((p:any)=>p._id===t.programId)?.name||"Program"}</option>)}</select>
+  <select className="w-full min-w-0 max-w-full rounded bg-zinc-800 p-3" defaultValue="" onChange={e=>addExercise(e.target.value)}><option value="" disabled>+ Add exercise (blank workout)</option>{exercises.map((e:any)=><option key={e._id} value={e._id}>{e.name} — {e.majorTargetGroup}</option>)}</select></div>
   {pendingTemplate&&<p className="text-xs text-amber-400">Loading your unit preference before applying the template, so prefilled weights convert correctly…</p>}
   <input className="w-full rounded bg-zinc-800 p-3" value={title} onChange={e=>setTitle(e.target.value)}/>
   <div className="flex flex-wrap items-center gap-3">{!startedAt ? <button onClick={start} className="rounded bg-emerald-600 px-5 py-2.5 font-semibold text-white">▶ Start workout</button> : <span className="text-sm text-emerald-400">In progress — elapsed <span className="font-mono font-bold text-emerald-300">{fmtElapsed(elapsed)}</span> <span className="text-zinc-400">(since {new Date(startedAt).toLocaleTimeString()})</span></span>}</div>
@@ -84,16 +108,31 @@ function Inner(){ const sp = useSearchParams();
     return <div key={ri} className={`rounded-xl bg-zinc-800/60 p-3 ${row.supersetGroup?"border-l-4 border-sky-500":""}`}><div className="flex flex-wrap items-baseline justify-between gap-2"><p className="font-semibold">{row.nameSnapshot}{row.supersetGroup&&<span className="ml-2 rounded bg-sky-700 px-2 py-0.5 text-xs font-semibold text-white">Superset {row.supersetGroup} — no rest until the group is done</span>}</p>
     {prev&&<p className="text-xs text-zinc-300">Last time: {(prev.sets||[]).map((s:any)=>fmtWeight(s.weightKg,unit)+"×"+s.reps+(s.rpe?` @${s.rpe}`:"")).join(" · ")}</p>}</div>
     {sugg&&<p className="text-xs text-orange-300">Suggestion: try {fmtWeight(sugg.weightKg, unit)} — {sugg.reason} (already prefilled below)</p>}
-    {row.sets.map((s,si)=><div key={si} className="mt-2 grid grid-cols-7 gap-2 text-sm items-center"><span className="p-2 text-zinc-300">Set {si+1}</span>
-      <input type="number" className="rounded bg-zinc-900 p-2" placeholder={unit} value={s.weight||""} onChange={e=>updateSet(ri,si,{weight:Number(e.target.value)})}/>
-      <input type="number" className="rounded bg-zinc-900 p-2" placeholder="reps" value={s.reps||""} onChange={e=>updateSet(ri,si,{reps:Number(e.target.value)})}/>
-      <input type="number" className="rounded bg-zinc-900 p-2" placeholder="RPE" value={s.rpe} onChange={e=>updateSet(ri,si,{rpe:e.target.value})}/>
-      <input type="number" className="rounded bg-zinc-900 p-2" placeholder="rest s" value={s.restSeconds||""} onChange={e=>updateSet(ri,si,{restSeconds:Number(e.target.value)})}/>
-      <select className="rounded bg-zinc-900 p-2" value={s.type} onChange={e=>updateSet(ri,si,{type:e.target.value})}><option value="warmup">Warm-up</option><option value="working">Working</option><option value="drop">Drop</option><option value="failure">Failure</option><option value="backoff">Back-off</option></select>
-      <button aria-pressed={s.done} title={s.done?"Done — tap to undo":"Mark set done (starts rest timer)"} className={`rounded py-2 font-bold text-white ${s.done?"bg-emerald-600":"bg-zinc-700"}`} onClick={()=>toggleDone(ri,si)}>✓</button></div>)}
+    {/* M3: the old 7-across grid crushed every field on a phone ("RP" for RPE,
+        "92." for 92.5, "12…" for rest, set-type showing only a chevron). Each
+        set is now its own block: a header row (Set N, full-width type select,
+        a 44px done button) and a labelled 4-field grid, so nothing truncates
+        and every field is named without relying on placeholders. */}
+    {row.sets.map((s,si)=><div key={si} className="mt-2 rounded-lg border border-zinc-700/40 bg-zinc-900/40 p-2.5">
+      <div className="flex items-center gap-2"><span className="shrink-0 whitespace-nowrap text-sm font-medium text-zinc-200">Set {si+1}</span>
+      <select aria-label={`Set ${si+1} type`} className="min-w-0 flex-1 rounded bg-zinc-900 p-2 text-sm ring-1 ring-zinc-700/60" value={s.type} onChange={e=>updateSet(ri,si,{type:e.target.value})}><option value="warmup">Warm-up</option><option value="working">Working</option><option value="drop">Drop</option><option value="failure">Failure</option><option value="backoff">Back-off</option></select>
+      <button aria-pressed={s.done} title={s.done?"Done — tap to undo":"Mark set done (starts rest timer)"} className={`flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded font-bold text-white ${s.done?"bg-emerald-600":"bg-zinc-700"}`} onClick={()=>toggleDone(ri,si)}>✓</button></div>
+      <div className="mt-2 grid grid-cols-2 gap-2 min-[420px]:grid-cols-4">
+      <label className="block text-[11px] font-medium uppercase tracking-wide text-zinc-400">Weight ({unit})<input type="number" inputMode="decimal" className="mt-0.5 w-full min-w-0 rounded bg-zinc-900 p-2 text-sm normal-case tracking-normal ring-1 ring-zinc-700/60" value={s.weight||""} onChange={e=>updateSet(ri,si,{weight:Number(e.target.value)})}/></label>
+      <label className="block text-[11px] font-medium uppercase tracking-wide text-zinc-400">Reps<input type="number" inputMode="numeric" className="mt-0.5 w-full min-w-0 rounded bg-zinc-900 p-2 text-sm normal-case tracking-normal ring-1 ring-zinc-700/60" value={s.reps||""} onChange={e=>updateSet(ri,si,{reps:Number(e.target.value)})}/></label>
+      <label className="block text-[11px] font-medium uppercase tracking-wide text-zinc-400">RPE<input type="number" inputMode="decimal" className="mt-0.5 w-full min-w-0 rounded bg-zinc-900 p-2 text-sm normal-case tracking-normal ring-1 ring-zinc-700/60" value={s.rpe} onChange={e=>updateSet(ri,si,{rpe:e.target.value})}/></label>
+      <label className="block text-[11px] font-medium uppercase tracking-wide text-zinc-400">Rest (sec)<input type="number" inputMode="numeric" className="mt-0.5 w-full min-w-0 rounded bg-zinc-900 p-2 text-sm normal-case tracking-normal ring-1 ring-zinc-700/60" value={s.restSeconds||""} onChange={e=>updateSet(ri,si,{restSeconds:Number(e.target.value)})}/></label>
+      </div></div>)}
     <button className="mt-2 text-sm text-orange-400" onClick={()=>setRows(prev=>prev.map((r,i)=> i!==ri? r : ({...r, sets:[...r.sets, {weight:0,reps:8,type:"working",rpe:"",restSeconds:90,done:false}]})))}>+ Add set</button></div>; })}
-  <button onClick={finish} disabled={saving} className="w-full rounded bg-orange-600 py-3 font-semibold text-white disabled:opacity-50">{saving?"Saving…":"Finish workout"}</button>{msg&&<p className="text-sm text-emerald-400">{msg}</p>}
-  <p className="text-xs text-zinc-400">Only sets you tick ✓ are saved. Weights are entered in your preferred unit ({unit}) and stored normalised in kg.</p></div>
+  {/* N8/M3: Finish (and Discard) exist ONLY while a workout is on the page —
+      after a save there is no longer a live Finish button sitting next to
+      Start. The button also gets its own stacking layer so nothing (sticky
+      header included) can sit over it and swallow taps. */}
+  {rows.length>0 ? <div className="relative z-10 flex flex-col gap-2 sm:flex-row"><button onClick={finish} disabled={saving} className="min-h-12 flex-1 rounded bg-orange-600 py-3 font-semibold text-white disabled:opacity-50">{saving?"Saving…":"Finish workout"}</button>
+  <button onClick={discard} disabled={saving} className="min-h-12 rounded bg-zinc-800 px-5 py-3 font-semibold text-zinc-200 disabled:opacity-50">Discard workout</button></div>
+  : <p className="text-sm text-zinc-500">Pick a template above or add an exercise to begin — Finish appears here once your workout has exercises.</p>}
+  {msg&&<p className="text-sm text-emerald-400">{msg}</p>}
+  <p className="text-xs text-zinc-400">Only sets you tick ✓ are saved. Weights are entered in your preferred unit ({unit}) and stored normalised in kg. Your in-progress workout is auto-saved on this device as you go, so a reload or closed tab will not lose it.</p></div>
   <div className="rounded-2xl border border-zinc-800 bg-zinc-900 p-5 space-y-4"><h2 className="font-bold">Calculators</h2>
   <div className="grid gap-4 sm:grid-cols-2"><div className="rounded-xl bg-zinc-800/60 p-3"><p className="text-sm font-semibold">Plate calculator</p>
   <div className="mt-2 grid grid-cols-2 gap-2 text-sm"><label className="text-zinc-300">Target ({unit})<input type="number" className="mt-1 w-full rounded bg-zinc-900 p-2" placeholder={unit==="kg"?"100":"225"} value={calcTarget} onChange={e=>setCalcTarget(e.target.value)}/></label>

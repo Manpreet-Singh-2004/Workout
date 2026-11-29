@@ -1,13 +1,26 @@
 "use client";
-import Link from "next/link"; import { useEffect, useState } from "react"; import { Dumbbell } from "lucide-react";
-export default function Nav(){ const [user,setUser]=useState<any>(undefined);
+import Link from "next/link"; import { useEffect, useState } from "react"; import { Dumbbell, Menu, X } from "lucide-react";
+const LINKS = [["/dashboard","Dashboard"],["/exercises","Exercises"],["/programs","Programs"],["/workouts","Workouts"],["/templates","Templates"],["/progress","Progress"],["/settings","Settings"]] as const;
+export default function Nav(){ const [user,setUser]=useState<any>(undefined); const [open,setOpen]=useState(false);
   useEffect(()=>{ fetch("/api/auth/me").then(r=>r.json()).then(d=>setUser(d.user||null)).catch(()=>setUser(null)); },[]);
   async function logout(){ await fetch("/api/auth/logout",{method:"POST"}); location.href="/"; }
-  // (e) responsive: header wraps, nav scrolls horizontally within itself with
-  // no-wrap links, so nothing is ever cut off at ~500px.
-  return <header className="sticky top-0 z-40 border-b border-zinc-800 bg-zinc-950/90 backdrop-blur"><div className="mx-auto flex max-w-6xl flex-wrap items-center gap-x-3 gap-y-2 px-4 py-3">
-    <Link href="/" className="flex shrink-0 items-center gap-2 font-bold text-lg"><Dumbbell className="text-orange-500"/> ForgeTrack</Link>
-    <nav className="flex min-w-0 flex-1 items-center gap-3 overflow-x-auto whitespace-nowrap text-sm text-zinc-200 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden sm:justify-end">
-      <Link href="/dashboard">Dashboard</Link><Link href="/exercises">Exercises</Link><Link href="/programs">Programs</Link><Link href="/workouts">Workouts</Link><Link href="/templates">Templates</Link><Link href="/progress">Progress</Link><Link href="/settings">Settings</Link>
-      {user===undefined ? <span className="text-zinc-500">…</span> : user ? <><span className="hidden text-zinc-400 md:inline">{user.name}</span><button onClick={logout} className="rounded bg-zinc-800 px-3 py-1.5">Logout</button></> : <><Link href="/login" className="rounded bg-zinc-800 px-3 py-1.5">Login</Link><Link href="/register" className="rounded bg-orange-600 px-3 py-1.5 text-white">Sign up</Link></>}
-    </nav></div></header>; }
+  const authBits = user===undefined ? <span className="text-zinc-500">…</span> : user ? <><span className="text-zinc-400">{user.name}</span><button onClick={logout} className="rounded bg-zinc-800 px-3 py-1.5">Logout</button></> : <><Link href="/login" onClick={()=>setOpen(false)} className="rounded bg-zinc-800 px-3 py-1.5">Login</Link><Link href="/register" onClick={()=>setOpen(false)} className="rounded bg-orange-600 px-3 py-1.5 text-white">Sign up</Link></>;
+  // M1: on phones the full link row overflowed the header and half the app was
+  // unreachable (no hamburger). Now: one slim header row with a menu button on
+  // small screens; the links open in a full-width panel under the header and
+  // close on tap. Desktop keeps the inline row. The slimmer single-row header
+  // also stops the sticky header from half-hiding content scrolled under it.
+  return <header className="sticky top-0 z-40 border-b border-zinc-800 bg-zinc-950">
+    <div className="mx-auto flex max-w-6xl items-center gap-3 px-4 py-3">
+      <Link href="/" className="flex shrink-0 items-center gap-2 font-bold text-lg"><Dumbbell className="text-orange-500"/> ForgeTrack</Link>
+      <nav className="ml-auto hidden items-center gap-3 whitespace-nowrap text-sm text-zinc-200 md:flex">
+        {LINKS.map(([href,label])=><Link key={href} href={href}>{label}</Link>)}
+        {authBits}
+      </nav>
+      <button type="button" onClick={()=>setOpen(!open)} aria-expanded={open} aria-label={open?"Close menu":"Open menu"} className="ml-auto flex min-h-11 min-w-11 items-center justify-center rounded bg-zinc-800 text-zinc-100 md:hidden">{open?<X/>:<Menu/>}</button>
+    </div>
+    {open&&<nav className="border-t border-zinc-800 px-4 py-2 md:hidden"><div className="mx-auto flex max-w-6xl flex-col text-sm text-zinc-200">
+      {LINKS.map(([href,label])=><Link key={href} href={href} onClick={()=>setOpen(false)} className="border-b border-zinc-800/60 py-3 last:border-0">{label}</Link>)}
+      <div className="flex items-center gap-3 py-3">{authBits}</div>
+    </div></nav>}
+  </header>; }

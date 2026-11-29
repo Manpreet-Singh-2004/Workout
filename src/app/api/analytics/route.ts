@@ -1,4 +1,4 @@
-import { NextResponse } from "next/server"; import { connectDB } from "@/lib/mongodb"; import WorkoutSession from "@/models/WorkoutSession"; import Exercise from "@/models/Exercise"; import PersonalRecord from "@/models/PersonalRecord"; import Program from "@/models/Program"; import { getCurrentUserId } from "@/lib/auth"; import { localDateKey, localMonthKey, missedPlannedDates } from "@/lib/utils";
+import { NextResponse } from "next/server"; import { connectDB } from "@/lib/mongodb"; import WorkoutSession from "@/models/WorkoutSession"; import Exercise from "@/models/Exercise"; import PersonalRecord from "@/models/PersonalRecord"; import Program from "@/models/Program"; import { getCurrentUserId } from "@/lib/auth"; import { localDateKey, localMonthKey, missedPlannedDates, dedupePRs } from "@/lib/utils";
 function startOfWeek(d: Date) { const x = new Date(d); const day = (x.getDay()+6)%7; x.setHours(0,0,0,0); x.setDate(x.getDate()-day); return x; }
 export async function GET(req: Request) { const uid = await getCurrentUserId(); if(!uid) return NextResponse.json({error:"Unauthorized"},{status:401}); await connectDB();
   const sessions:any[] = await WorkoutSession.find({ userId: uid, status: "completed" }).sort({ startedAt: 1 }).lean();
@@ -24,10 +24,13 @@ export async function GET(req: Request) { const uid = await getCurrentUserId(); 
     while (weeks.has(cursor.getTime())) { weeklyStreak++; cursor = new Date(cursor.getTime() - 7*86400000); } }
   const thisWeekCount = sessions.filter(s=>new Date(s.startedAt)>=weekStart).length;
   // PRs: best per exercise+type, WITH exercise name (F10).
-  // L12: max_reps_at_weight is per-weight, so its dedupe key must include weightKg —
-  // otherwise several real PR rows collapse into one and the count stops reconciling.
+  // N6 (supersedes the L12 display key): lists show ONE best per exercise +
+  // metric — every beaten best stays in the collection as its own document,
+  // so max_reps_at_weight is collapsed across weights too, keeping the best
+  // reps (heaviest weight on a tie). prCount below remains the raw document
+  // count, which is what the finish message reconciles against (L12).
   const prs:any[] = await PersonalRecord.find({ userId: uid }).sort({ achievedAt: -1 }).lean();
-  const best: Record<string, any> = {}; for (const p of prs) { const k = p.exerciseId.toString()+":"+p.type+(p.type==="max_reps_at_weight" ? ":"+p.weightKg : ""); if(!best[k]) best[k]={ ...p, exerciseName: map.get(p.exerciseId.toString())?.name || "Unknown exercise" }; }
+  const bestList = dedupePRs(prs.map(p => ({ ...p, exerciseName: map.get(p.exerciseId.toString())?.name || "Unknown exercise" })));
   const prCount = await PersonalRecord.countDocuments({ userId: uid });
   // L13b: missed planned workouts — active program's schedule weekdays with no
   // completed session, over the last 4 weeks (or since the program was created).
@@ -39,4 +42,4 @@ export async function GET(req: Request) { const uid = await getCurrentUserId(); 
     missed = { count: dates.length, dates: dates.slice(-8), programName: activeProgram.name };
   }
   return NextResponse.json({ totalWorkouts: sessions.length, totalVolume, weeklyPrimary, weeklySecondary, allTimePrimary, neglectedGroups, allGroups,
-    weekStart: weekStart.toISOString(), thisWeekCount, weeklyStreak, byMonth, workoutDates, personalRecords: Object.values(best), prCount, missed }); }
+    weekStart: weekStart.toISOString(), thisWeekCount, weeklyStreak, byMonth, workoutDates, personalRecords: bestList, prCount, missed }); }

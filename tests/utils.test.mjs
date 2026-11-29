@@ -95,3 +95,41 @@ const warmupSets = (working, step=2.5)=>{ const round=(v)=>Math.round(v/step)*st
 test("warmup ramp: 100 kg -> 40x5, 60x3, 80x2", ()=> {
   assert.deepEqual(warmupSets(100).map(s=>[s.weight,s.reps]), [[40,5],[60,3],[80,2]]);
 });
+// --- N6: PR lists show ONE best per exercise + metric ---
+const dedupePRs = (records)=>{ const score=(p)=> p.type==="max_reps_at_weight" ? [p.reps ?? p.value ?? 0, p.weightKg ?? 0] : [p.value ?? 0, 0];
+  const best=new Map(); for(const p of records||[]){ const k=`${p.exerciseId ?? p.exerciseName ?? ""}:${p.type}`; const cur=best.get(k);
+    if(!cur){ best.set(k,p); continue; } const [a1,a2]=score(p), [b1,b2]=score(cur);
+    if(a1>b1 || (a1===b1 && a2>b2) || (a1===b1 && a2===b2 && new Date(p.achievedAt||0).getTime() > new Date(cur.achievedAt||0).getTime())) best.set(k,p); } return [...best.values()]; };
+test("N6 max reps collapses to the single best (most reps, then heaviest)", ()=> {
+  const rows=[ {exerciseId:"bench",type:"max_reps_at_weight",reps:12,weightKg:82.5,value:12},
+               {exerciseId:"bench",type:"max_reps_at_weight",reps:12,weightKg:90,value:12},
+               {exerciseId:"bench",type:"max_reps_at_weight",reps:12,weightKg:85,value:12},
+               {exerciseId:"bench",type:"max_reps_at_weight",reps:12,weightKg:87.5,value:12} ];
+  const out=dedupePRs(rows); assert.equal(out.length,1); assert.equal(out[0].weightKg,90);
+});
+test("N6 estimated 1RM keeps the highest value; different exercises/metrics stay separate", ()=> {
+  const rows=[ {exerciseId:"bench",type:"estimated_1rm",value:122.5}, {exerciseId:"bench",type:"estimated_1rm",value:126},
+               {exerciseId:"bench",type:"max_weight",value:100}, {exerciseId:"ohp",type:"estimated_1rm",value:45} ];
+  const out=dedupePRs(rows); assert.equal(out.length,3);
+  assert.equal(out.find(p=>p.exerciseId==="bench"&&p.type==="estimated_1rm").value,126);
+});
+// --- N5: in-progress workout draft survives a reload (serialize/parse) ---
+const serializeDraft = (d)=> JSON.stringify({ v:1, savedAt: 1700000000000, ...d });
+const parseDraft = (raw)=>{ if(!raw) return null; try { const d=JSON.parse(raw);
+    if(!d || d.v!==1 || !Array.isArray(d.rows)) return null;
+    for(const r of d.rows){ if(!r || typeof r.exerciseId!=="string" || !Array.isArray(r.sets)) return null; }
+    return { v:1, savedAt:Number(d.savedAt)||0, title: typeof d.title==="string"? d.title : "Workout",
+      templateId: typeof d.templateId==="string"? d.templateId : "", programId: typeof d.programId==="string"? d.programId : "",
+      startedAt: typeof d.startedAt==="string"? d.startedAt : null, unit: d.unit==="lbs"? "lbs":"kg", rows: d.rows };
+  } catch { return null; } };
+test("N5 draft round-trips: rows, startedAt and unit survive", ()=> {
+  const rows=[{exerciseId:"bench",nameSnapshot:"Bench Press",targetRepMax:10,sets:[{weight:92.5,reps:12,type:"working",rpe:"8",restSeconds:120,done:true}]}];
+  const d=parseDraft(serializeDraft({ title:"Push", templateId:"t1", programId:"p1", startedAt:"2026-11-28T20:00:00.000Z", unit:"kg", rows }));
+  assert.equal(d.title,"Push"); assert.equal(d.startedAt,"2026-11-28T20:00:00.000Z"); assert.equal(d.unit,"kg");
+  assert.equal(d.rows[0].sets[0].weight,92.5); assert.equal(d.rows[0].sets[0].done,true);
+});
+test("N5 corrupt or foreign stored data is rejected, never crashes restore", ()=> {
+  assert.equal(parseDraft(null), null); assert.equal(parseDraft("not json"), null);
+  assert.equal(parseDraft('{"v":2,"rows":[]}'), null); assert.equal(parseDraft('{"v":1,"rows":[{"sets":[]}]}'), null);
+  assert.equal(parseDraft('{"v":1,"rows":[],"unit":"stone"}').unit, "kg"); // unknown unit falls back to kg
+});

@@ -76,6 +76,44 @@ export function plateCalc(target: number, bar: number, plates: number[]) {
   const achieved = bar + 2 * loaded;
   return { perSide, achieved, remainder: Math.round((target - achieved) * 100) / 100 };
 }
+// N6: PR lists must show ONE best per exercise + metric. Sessions insert a new
+// PR document every time a best is beaten, so the raw collection holds the
+// whole history of bests (e.g. Bench "max reps" at 82.5, 85, 87.5 and 90 kg).
+// For display we keep only the single best record per exercise+type:
+// value-based metrics compare on value; max_reps_at_weight compares on reps
+// first and then on the weight those reps were done at (12 @ 90 beats 12 @ 85).
+export function dedupePRs<T extends { exerciseId?: any; exerciseName?: string; type: string; value?: number; reps?: number; weightKg?: number; achievedAt?: any }>(records: T[]): T[] {
+  const score = (p: T): [number, number] => p.type === "max_reps_at_weight" ? [p.reps ?? p.value ?? 0, p.weightKg ?? 0] : [p.value ?? 0, 0];
+  const best = new Map<string, T>();
+  for (const p of records || []) {
+    const k = `${p.exerciseId ?? p.exerciseName ?? ""}:${p.type}`;
+    const cur = best.get(k);
+    if (!cur) { best.set(k, p); continue; }
+    const [a1, a2] = score(p), [b1, b2] = score(cur);
+    if (a1 > b1 || (a1 === b1 && a2 > b2) || (a1 === b1 && a2 === b2 && new Date(p.achievedAt || 0).getTime() > new Date(cur.achievedAt || 0).getTime())) best.set(k, p);
+  }
+  return [...best.values()];
+}
+// N5: the in-progress (live) workout is persisted as a local draft so a reload
+// or an accidental tab close on the phone cannot wipe unsaved work. The draft
+// is plain JSON in localStorage; parseDraft validates the shape defensively
+// because stored data can be stale or hand-edited.
+export const WORKOUT_DRAFT_KEY = "forgeTrack.inProgressWorkout.v1";
+export type WorkoutDraft = { v: 1; savedAt: number; title: string; templateId: string; programId: string; startedAt: string | null; unit: Unit; rows: any[] };
+export function serializeDraft(d: Omit<WorkoutDraft, "v" | "savedAt">): string {
+  return JSON.stringify({ v: 1, savedAt: Date.now(), ...d });
+}
+export function parseDraft(raw: string | null | undefined): WorkoutDraft | null {
+  if (!raw) return null;
+  try {
+    const d = JSON.parse(raw);
+    if (!d || d.v !== 1 || !Array.isArray(d.rows)) return null;
+    for (const r of d.rows) { if (!r || typeof r.exerciseId !== "string" || !Array.isArray(r.sets)) return null; }
+    return { v: 1, savedAt: Number(d.savedAt) || 0, title: typeof d.title === "string" ? d.title : "Workout",
+      templateId: typeof d.templateId === "string" ? d.templateId : "", programId: typeof d.programId === "string" ? d.programId : "",
+      startedAt: typeof d.startedAt === "string" ? d.startedAt : null, unit: d.unit === "lbs" ? "lbs" : "kg", rows: d.rows };
+  } catch { return null; }
+}
 // Warm-up calculator: percentage ramp before the working weight, rounded to
 // the nearest loadable step. Unit-agnostic (pass step in the same unit).
 export function warmupSets(working: number, step = 2.5) {
