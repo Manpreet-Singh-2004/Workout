@@ -1,4 +1,4 @@
-import { NextResponse } from "next/server"; import { connectDB } from "@/lib/mongodb"; import WorkoutSession from "@/models/WorkoutSession"; import PersonalRecord from "@/models/PersonalRecord"; import Program from "@/models/Program"; import WorkoutTemplate from "@/models/WorkoutTemplate"; import { getCurrentUserId } from "@/lib/auth"; import { epley1RM } from "@/lib/utils"; import { sessionSchema } from "@/lib/validations";
+import { NextResponse } from "next/server"; import { connectDB } from "@/lib/mongodb"; import WorkoutSession from "@/models/WorkoutSession"; import PersonalRecord from "@/models/PersonalRecord"; import Program from "@/models/Program"; import WorkoutTemplate from "@/models/WorkoutTemplate"; import { getCurrentUserId } from "@/lib/auth"; import { epley1RM, completedOnly } from "@/lib/utils"; import { sessionSchema } from "@/lib/validations";
 export async function GET() { const uid = await getCurrentUserId(); if(!uid) return NextResponse.json({error:"Unauthorized"},{status:401}); await connectDB(); return NextResponse.json({ sessions: await WorkoutSession.find({ userId: uid }).sort({ startedAt: -1 }).limit(100) }); }
 export async function POST(req: Request) { const uid = await getCurrentUserId(); if(!uid) return NextResponse.json({error:"Unauthorized"},{status:401});
   try { await connectDB(); const b = sessionSchema.parse(await req.json());
@@ -7,11 +7,16 @@ export async function POST(req: Request) { const uid = await getCurrentUserId();
     if (b.templateId && !(await WorkoutTemplate.findOne({ _id: b.templateId, userId: uid }))) return NextResponse.json({ error: "Template not found or not yours" }, { status: 400 });
     const started = b.startedAt || new Date(); const completed = b.completedAt || (b.status==="completed" ? new Date() : undefined);
     const durationMin = b.durationMin ?? (completed ? Math.max(0, Math.round((completed.getTime()-started.getTime())/60000)) : undefined);
-    const s = await WorkoutSession.create({ ...b, startedAt: started, completedAt: completed, durationMin, userId: uid });
+    // L6 (server-side guard): for a completed session, persist ONLY sets the user
+    // actually ticked off, and drop exercises with zero completed sets entirely —
+    // unticked planned sets must never become "0 kg" history, analytics or PRs.
+    const exercises = b.status === "completed" ? completedOnly(b.exercises || []) : (b.exercises || []);
+    const s = await WorkoutSession.create({ ...b, exercises, startedAt: started, completedAt: completed, durationMin, userId: uid });
     // F4/Q4: PRs only on a NEW best — compare first, insert only when beaten. All PR types.
+    // Only completed, non-warmup sets with real weight can set a PR.
     const prs:any[] = [];
-    for (const ex of (b.exercises||[])) {
-      const working = (ex.sets||[]).filter((x:any)=>x.type!=="warmup" && x.weightKg>0);
+    for (const ex of exercises) {
+      const working = (ex.sets||[]).filter((x:any)=>x.isCompleted !== false && x.type!=="warmup" && x.weightKg>0);
       if (!working.length) continue;
       const bestWeight = Math.max(...working.map((x:any)=>x.weightKg));
       const bestEst = Math.max(...working.map((x:any)=>epley1RM(x.weightKg, x.reps)));
@@ -25,5 +30,7 @@ export async function POST(req: Request) { const uid = await getCurrentUserId();
         if (set.reps > prevReps && !prs.some(p=>p.type==="max_reps_at_weight" && p.weightKg===key)) prs.push({ userId: uid, exerciseId: ex.exerciseId, type: "max_reps_at_weight", value: set.reps, weightKg: key, reps: set.reps, estimated1RM: epley1RM(key,set.reps) }); }
     }
     if (prs.length) await PersonalRecord.insertMany(prs);
-    return NextResponse.json({ session: s, newPRs: prs.length }, { status: 201 });
+    // L12: return the ACTUAL number (and list) of PR documents just created, so the
+    // finish message can never disagree with what Progress will list.
+    return NextResponse.json({ session: s, newPRs: prs.length, newPRList: prs.map(p => ({ exerciseId: p.exerciseId, type: p.type, value: p.value, weightKg: p.weightKg, reps: p.reps })) }, { status: 201 });
   } catch(e:any){ return NextResponse.json({ error: e.message }, { status: 400 }); } }
