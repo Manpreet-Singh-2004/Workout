@@ -174,3 +174,100 @@ test("C5 clampSetInput enforces weight/reps/rpe/rest bounds", () => {
   assert.equal(clampSetInput("restSeconds", -30), 0); assert.equal(clampSetInput("restSeconds", 90), 90);
   assert.equal(clampSetInput("weight", NaN), 0);
 });
+// --- Free Exercise DB import: mapping + generated data validation --------
+// Same C6 pattern: compile the REAL mapping module and seed data, then test
+// those, never a hand-maintained mirror.
+const seedOutDir = mkdtempSync(path.join(tmpdir(), "ft-seed-"));
+execFileSync(process.execPath, [path.join(root, "node_modules", "typescript", "bin", "tsc"),
+  path.join(root, "src", "lib", "exercise-import.ts"), path.join(root, "src", "lib", "seed-data.ts"),
+  "--outDir", seedOutDir, "--module", "es2022", "--target", "es2022", "--skipLibCheck"], { stdio: "inherit" });
+// tsc preserves the app's extensionless relative imports, which Node ESM
+// cannot resolve — rewrite them in the compiled copy only.
+import { readFileSync as readCompiled, writeFileSync as writeCompiled } from "node:fs";
+const compiledSeed = path.join(seedOutDir, "seed-data.js");
+writeCompiled(compiledSeed, readCompiled(compiledSeed, "utf8").replace('"./seed-data-imported"', '"./seed-data-imported.js"'));
+const { mapMajorTarget, mapMuscleName, mapEquipment, mapLevel, transformExercise, transformDataset } =
+  await import(pathToFileURL(path.join(seedOutDir, "exercise-import.js")).href);
+const { EXERCISES, HANDWRITTEN_EXERCISES, MUSCLE_GROUPS } =
+  await import(pathToFileURL(path.join(seedOutDir, "seed-data.js")).href);
+const { IMPORTED_EXERCISES } = await import(pathToFileURL(path.join(seedOutDir, "seed-data-imported.js")).href);
+
+test("import muscle map: source muscles land in the hierarchy", () => {
+  assert.deepEqual(mapMajorTarget("lats", "Lat Pulldown"), { major: "Lats", parent: "Back" });
+  assert.deepEqual(mapMajorTarget("middle back", "Bent Over Row"), { major: "Rhomboids", parent: "Back" });
+  assert.deepEqual(mapMajorTarget("lower back", "Hyperextensions"), { major: "Lower Back", parent: "Back" });
+  assert.deepEqual(mapMajorTarget("abdominals", "Crunch"), { major: "Abs", parent: "Core" });
+  assert.deepEqual(mapMajorTarget("neck", "Neck Press"), { major: "Traps", parent: "Back" });
+  assert.deepEqual(mapMajorTarget("adductors", "Groin and Back Stretch"), { major: "Adductors", parent: "Legs" });
+  assert.equal(mapMuscleName("abductors"), "Glutes");
+  assert.equal(mapMuscleName("forearms"), "Forearms");
+  assert.equal(mapMuscleName("quadriceps"), "Quads");
+});
+test("import muscle map: chest/shoulder name refinements", () => {
+  assert.equal(mapMajorTarget("chest", "Incline Barbell Bench Press").major, "Upper Chest");
+  assert.equal(mapMajorTarget("chest", "Decline Dumbbell Bench Press").major, "Lower Chest");
+  assert.equal(mapMajorTarget("chest", "Barbell Bench Press").major, "Middle Chest");
+  assert.equal(mapMajorTarget("shoulders", "Dumbbell Lateral Raise").major, "Side Delts");
+  assert.equal(mapMajorTarget("shoulders", "Rear Delt Raise").major, "Rear Delts");
+  assert.equal(mapMajorTarget("shoulders", "Overhead Press").major, "Front Delts");
+  assert.equal(mapMajorTarget("shoulders", "Barbell Shrug").major, "Shoulders"); // no keyword: stays generic
+});
+test("import equipment + difficulty maps", () => {
+  assert.equal(mapEquipment("body only"), "Bodyweight");
+  assert.equal(mapEquipment("e-z curl bar"), "EZ Curl Bar");
+  assert.equal(mapEquipment("cable"), "Cable Machine");
+  assert.equal(mapEquipment("kettlebells"), "Kettlebell");
+  assert.equal(mapEquipment(null), "Other");
+  assert.equal(mapEquipment(undefined), "Other");
+  assert.equal(mapLevel("beginner"), "beginner");
+  assert.equal(mapLevel("intermediate"), "intermediate");
+  assert.equal(mapLevel("expert"), "advanced");
+});
+test("import transformExercise builds a seed-shaped record", () => {
+  const out = transformExercise({ name: "Barbell Full Squat", level: "intermediate", mechanic: "compound",
+    equipment: "barbell", primaryMuscles: ["quadriceps"], secondaryMuscles: ["glutes", "hamstrings"],
+    instructions: ["Step one.", "Step two."], category: "powerlifting", images: ["Barbell_Full_Squat/0.jpg"] });
+  assert.equal(out.targetMuscleGroup, "Legs"); assert.equal(out.majorTargetGroup, "Quads");
+  assert.deepEqual(out.primaryMuscles, ["Quads"]); assert.deepEqual(out.secondaryMuscles, ["Glutes", "Hamstrings"]);
+  assert.equal(out.equipment, "Barbell"); assert.equal(out.difficulty, "intermediate"); assert.equal(out.isCompound, true);
+  assert.equal(out.instructions, "Step one. Step two.");
+  assert.equal(out.imageUrl, "https://raw.githubusercontent.com/yuhonas/free-exercise-db/main/exercises/Barbell_Full_Squat/0.jpg");
+  assert.ok(!("videoUrl" in out)); assert.ok(!("movementPattern" in out));
+});
+test("import transformDataset skips hand-written collisions and duplicates", () => {
+  const raw = [
+    { name: "Squat", primaryMuscles: ["quadriceps"], instructions: [] },
+    { name: "New Move", primaryMuscles: ["lats"], instructions: [] },
+    { name: "New Move", primaryMuscles: ["lats"], instructions: [] },
+  ];
+  const { imported, skippedCollisions } = transformDataset(raw, new Set(["Squat"]));
+  assert.deepEqual(skippedCollisions, ["Squat"]);
+  assert.equal(imported.length, 1); assert.equal(imported[0].name, "New Move");
+});
+test("imported seed data: complete, deduped, hierarchy-resolving", () => {
+  assert.equal(IMPORTED_EXERCISES.length, 872); // 876 dataset - 4 collisions
+  assert.equal(HANDWRITTEN_EXERCISES.length, 16);
+  assert.equal(EXERCISES.length, 888);
+  const names = new Set(EXERCISES.map((e) => e.name));
+  assert.equal(names.size, EXERCISES.length); // no duplicate names anywhere
+  const bySlug = new Map(MUSCLE_GROUPS.map((g) => [g.slug, g]));
+  const parentNameOf = (groupName) => {
+    const g = MUSCLE_GROUPS.find((x) => x.name === groupName);
+    assert.ok(g, `muscle group exists: ${groupName}`);
+    return g.parentSlug ? bySlug.get(g.parentSlug).name : g.name;
+  };
+  for (const e of IMPORTED_EXERCISES) {
+    assert.ok(e.name && e.targetMuscleGroup && e.majorTargetGroup, `required fields: ${e.name}`);
+    assert.equal(parentNameOf(e.majorTargetGroup), e.targetMuscleGroup, `${e.name}: major resolves under target`);
+    for (const m of [...e.primaryMuscles, ...e.secondaryMuscles])
+      assert.ok(MUSCLE_GROUPS.some((g) => g.name === m), `${e.name}: muscle is a known group: ${m}`);
+    assert.ok(["beginner", "intermediate", "advanced"].includes(e.difficulty), `${e.name}: difficulty`);
+    assert.ok(!HANDWRITTEN_EXERCISES.some((h) => h.name === e.name), `${e.name}: collision was skipped`);
+  }
+  // New hierarchy entries the import depends on:
+  assert.equal(parentNameOf("Abs"), "Core");
+  assert.equal(parentNameOf("Adductors"), "Legs");
+  assert.equal(parentNameOf("Front Delts"), "Shoulders");
+  assert.equal(parentNameOf("Side Delts"), "Shoulders");
+  assert.ok(MUSCLE_GROUPS.some((g) => g.name === "Forearms" && g.parentSlug === null));
+});

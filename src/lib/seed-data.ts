@@ -1,3 +1,4 @@
+import { IMPORTED_EXERCISES } from "./seed-data-imported";
 export const MUSCLE_GROUPS = [
   { name: "Back", slug: "back", parentSlug: null }, { name: "Lats", slug: "lats", parentSlug: "back" },
   { name: "Traps", slug: "traps", parentSlug: "back" }, { name: "Rhomboids", slug: "rhomboids", parentSlug: "back" }, { name: "Lower Back", slug: "lower-back", parentSlug: "back" },
@@ -7,8 +8,13 @@ export const MUSCLE_GROUPS = [
   { name: "Biceps", slug: "biceps", parentSlug: null }, { name: "Triceps", slug: "triceps", parentSlug: null },
   { name: "Legs", slug: "legs", parentSlug: null }, { name: "Quads", slug: "quads", parentSlug: "legs" },
   { name: "Hamstrings", slug: "hamstrings", parentSlug: "legs" }, { name: "Glutes", slug: "glutes", parentSlug: "legs" }, { name: "Calves", slug: "calves", parentSlug: "legs" },
+  // Added for the Free Exercise DB import (see exercise-import.ts):
+  { name: "Front Delts", slug: "front-delts", parentSlug: "shoulders" }, { name: "Side Delts", slug: "side-delts", parentSlug: "shoulders" },
+  { name: "Adductors", slug: "adductors", parentSlug: "legs" },
+  { name: "Core", slug: "core", parentSlug: null }, { name: "Abs", slug: "abs", parentSlug: "core" },
+  { name: "Forearms", slug: "forearms", parentSlug: null },
 ];
-export const EXERCISES = [
+export const HANDWRITTEN_EXERCISES = [
   { name: "Lat Pulldown", targetMuscleGroup: "Back", majorTargetGroup: "Lats", primaryMuscles: ["Lats"], secondaryMuscles: ["Biceps","Rear Delts"], equipment: "Cable Machine", movementPattern: "Vertical Pull", isCompound: true, instructions: "Grip wide, chest up, pull bar to upper chest, control the eccentric.", videoUrl: "https://www.youtube.com/results?search_query=lat+pulldown+form" },
   { name: "Bench Press", targetMuscleGroup: "Chest", majorTargetGroup: "Middle Chest", primaryMuscles: ["Chest"], secondaryMuscles: ["Triceps","Front Delts"], equipment: "Barbell", movementPattern: "Horizontal Push", isCompound: true, instructions: "Retract shoulder blades, bar to mid-chest, press up." },
   { name: "Incline Dumbbell Press", targetMuscleGroup: "Chest", majorTargetGroup: "Upper Chest", primaryMuscles: ["Upper Chest"], secondaryMuscles: ["Triceps","Front Delts"], equipment: "Dumbbell", movementPattern: "Incline Push", isCompound: true, instructions: "Bench 30-45°, press dumbbells up and slightly together." },
@@ -26,3 +32,7 @@ export const EXERCISES = [
   { name: "Seated Cable Row", targetMuscleGroup: "Back", majorTargetGroup: "Rhomboids", primaryMuscles: ["Rhomboids","Lats"], secondaryMuscles: ["Biceps"], equipment: "Cable Machine", movementPattern: "Horizontal Pull", isCompound: true, instructions: "Chest tall, row to stomach, squeeze shoulder blades." },
   { name: "Calf Raise", targetMuscleGroup: "Legs", majorTargetGroup: "Calves", primaryMuscles: ["Calves"], secondaryMuscles: [], equipment: "Machine", movementPattern: "Isolation", instructions: "Full stretch at bottom, pause at top." },
 ];
+// The seed route upserts EXERCISES by name. Hand-written entries come first
+// and win: the import script excluded dataset entries whose names collide
+// with them, so the merged list has no duplicate names.
+export const EXERCISES = [...HANDWRITTEN_EXERCISES, ...IMPORTED_EXERCISES];
