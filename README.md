@@ -17,7 +17,7 @@ You can skip/add/change exercises mid-workout without rewriting the plan. Exerci
 `User` · `MuscleGroup` (hierarchy: Back → Lats/Traps/…) · `Exercise` · `Program` · `WorkoutTemplate` · `WorkoutSession` · `BodyMeasurement` · `PersonalRecord`
 
 ## Tech stack
-Next.js (App Router, TypeScript) · MongoDB + Mongoose · Tailwind CSS · bcryptjs (password hashing only — as requested, no fancy auth) · JWT cookie session · Zod · Recharts
+Next.js (App Router, TypeScript) · MongoDB + Mongoose · Tailwind CSS (hand-rolled components — shadcn/ui is an intentional v1 scope cut) · bcryptjs (password hashing only — as requested, no fancy auth) · JWT cookie session (fails closed if JWT_SECRET is missing; secure cookie in production) · Zod validation on all write APIs · Recharts · State is local React state (Zustand/Jotai intentional v1 scope cut) · Media: photoUrl is a plain URL string, no upload service yet (ImageKit/Cloudinary planned)
 
 ## Run it
 ```bash
@@ -42,4 +42,6 @@ Open http://localhost:3000 — Register → seed exercises → create a Program 
 | POST /api/seed | Starter data |
 
 ## Roadmap (from the design doc)
-Phase 1 Core tracking ✅ · Phase 2 Analytics (PRs, 1RM, charts, muscle volume) ✅ basic · Phase 3 Smart features (progression suggestions in `src/lib/utils.ts`, rest timer, substitutions) · Phase 4 Cycles, sharing, wearables
+Phase 1 Core tracking ✅ · Phase 2 Analytics (PRs only on new bests — max weight / max reps at weight / max volume / estimated 1RM, 1RM, weight charts, weekly muscle volume with primary/secondary counted separately, calendar + weekly streak) ✅ · Phase 3 Smart features (progression suggestions wired into the live workout screen, rest timer built; exercise substitutions + deload planned) · Phase 4 Cycles, sharing, wearables
+
+Tests: `npm test` (node test runner, covers 1RM / progression / unit conversion logic)

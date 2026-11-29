@@ -1,3 +1,6 @@
-import { NextResponse } from "next/server"; import { connectDB } from "@/lib/mongodb"; import WorkoutTemplate from "@/models/WorkoutTemplate"; import { getCurrentUserId } from "@/lib/auth";
+import { NextResponse } from "next/server"; import { connectDB } from "@/lib/mongodb"; import WorkoutTemplate from "@/models/WorkoutTemplate"; import Program from "@/models/Program"; import { getCurrentUserId } from "@/lib/auth"; import { templateSchema } from "@/lib/validations";
 export async function GET(req: Request) { const uid = await getCurrentUserId(); if(!uid) return NextResponse.json({error:"Unauthorized"},{status:401}); await connectDB(); const pid = new URL(req.url).searchParams.get("programId"); const q:any={userId:uid}; if(pid) q.programId=pid; return NextResponse.json({ templates: await WorkoutTemplate.find(q) }); }
-export async function POST(req: Request) { const uid = await getCurrentUserId(); if(!uid) return NextResponse.json({error:"Unauthorized"},{status:401}); await connectDB(); const b = await req.json(); const t = await WorkoutTemplate.create({ ...b, userId: uid }); return NextResponse.json({ template: t }, { status: 201 }); }
+export async function POST(req: Request) { const uid = await getCurrentUserId(); if(!uid) return NextResponse.json({error:"Unauthorized"},{status:401});
+  try { await connectDB(); const b = templateSchema.parse(await req.json());
+    if (!(await Program.findOne({ _id: b.programId, userId: uid }))) return NextResponse.json({ error: "Program not found or not yours" }, { status: 400 });
+    const t = await WorkoutTemplate.create({ ...b, userId: uid }); return NextResponse.json({ template: t }, { status: 201 }); } catch(e:any){ return NextResponse.json({ error: e.message }, { status: 400 }); } }

@@ -8,5 +8,6 @@ const S = new Schema({
   durationWeeks: Number,
   daysPerWeek: Number,
   isActive: { type: Boolean, default: false },
+  schedule: [{ type: Number }], // weekdays (0=Sun..6=Sat) this program trains on; templates carry the per-day detail
 }, { timestamps: true });
 export default mongoose.models.Program || mongoose.model("Program", S);

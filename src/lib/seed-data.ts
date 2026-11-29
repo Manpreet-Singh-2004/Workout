@@ -2,6 +2,7 @@ export const MUSCLE_GROUPS = [
   { name: "Back", slug: "back", parentSlug: null }, { name: "Lats", slug: "lats", parentSlug: "back" },
   { name: "Traps", slug: "traps", parentSlug: "back" }, { name: "Rhomboids", slug: "rhomboids", parentSlug: "back" }, { name: "Lower Back", slug: "lower-back", parentSlug: "back" },
   { name: "Chest", slug: "chest", parentSlug: null }, { name: "Upper Chest", slug: "upper-chest", parentSlug: "chest" },
+  { name: "Middle Chest", slug: "middle-chest", parentSlug: "chest" }, { name: "Lower Chest", slug: "lower-chest", parentSlug: "chest" },
   { name: "Shoulders", slug: "shoulders", parentSlug: null }, { name: "Rear Delts", slug: "rear-delts", parentSlug: "shoulders" },
   { name: "Biceps", slug: "biceps", parentSlug: null }, { name: "Triceps", slug: "triceps", parentSlug: null },
   { name: "Legs", slug: "legs", parentSlug: null }, { name: "Quads", slug: "quads", parentSlug: "legs" },
@@ -9,7 +10,7 @@ export const MUSCLE_GROUPS = [
 ];
 export const EXERCISES = [
   { name: "Lat Pulldown", targetMuscleGroup: "Back", majorTargetGroup: "Lats", primaryMuscles: ["Lats"], secondaryMuscles: ["Biceps","Rear Delts"], equipment: "Cable Machine", movementPattern: "Vertical Pull", isCompound: true, instructions: "Grip wide, chest up, pull bar to upper chest, control the eccentric.", videoUrl: "https://www.youtube.com/results?search_query=lat+pulldown+form" },
-  { name: "Barbell Bench Press", targetMuscleGroup: "Chest", majorTargetGroup: "Middle Chest", primaryMuscles: ["Chest"], secondaryMuscles: ["Triceps","Front Delts"], equipment: "Barbell", movementPattern: "Horizontal Push", isCompound: true, instructions: "Retract shoulder blades, bar to mid-chest, press up." },
+  { name: "Bench Press", targetMuscleGroup: "Chest", majorTargetGroup: "Middle Chest", primaryMuscles: ["Chest"], secondaryMuscles: ["Triceps","Front Delts"], equipment: "Barbell", movementPattern: "Horizontal Push", isCompound: true, instructions: "Retract shoulder blades, bar to mid-chest, press up." },
   { name: "Incline Dumbbell Press", targetMuscleGroup: "Chest", majorTargetGroup: "Upper Chest", primaryMuscles: ["Upper Chest"], secondaryMuscles: ["Triceps","Front Delts"], equipment: "Dumbbell", movementPattern: "Incline Push", isCompound: true, instructions: "Bench 30-45°, press dumbbells up and slightly together." },
   { name: "Barbell Row", targetMuscleGroup: "Back", majorTargetGroup: "Rhomboids", primaryMuscles: ["Rhomboids","Lats"], secondaryMuscles: ["Biceps"], equipment: "Barbell", movementPattern: "Horizontal Pull", isCompound: true, instructions: "Hinge 45°, row to lower ribs, squeeze back." },
   { name: "Overhead Press", targetMuscleGroup: "Shoulders", majorTargetGroup: "Front Delts", primaryMuscles: ["Shoulders"], secondaryMuscles: ["Triceps"], equipment: "Barbell", movementPattern: "Vertical Push", isCompound: true, instructions: "Brace core, press overhead, head through at top." },
