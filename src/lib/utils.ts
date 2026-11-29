@@ -99,20 +99,69 @@ export function dedupePRs<T extends { exerciseId?: any; exerciseName?: string; t
 // is plain JSON in localStorage; parseDraft validates the shape defensively
 // because stored data can be stale or hand-edited.
 export const WORKOUT_DRAFT_KEY = "forgeTrack.inProgressWorkout.v1";
-export type WorkoutDraft = { v: 1; savedAt: number; title: string; templateId: string; programId: string; startedAt: string | null; unit: Unit; rows: any[] };
+// C1: a single shared key leaked one user's draft into the next user's
+// session on a shared device. Drafts are now keyed per user id AND carry the
+// owner id inside, and a draft is only restored for its owner.
+export function draftKeyFor(userId?: string | null): string {
+  return userId ? `${WORKOUT_DRAFT_KEY}.${userId}` : WORKOUT_DRAFT_KEY;
+}
+// C3: drafts used to live forever — a weeks-old draft resurrected silently.
+// Drafts now expire 7 days after they were last saved.
+export const WORKOUT_DRAFT_TTL_MS = 7 * 24 * 3600 * 1000;
+export type WorkoutDraftRest = { endsAt: number; totalSec: number; label: string };
+export type WorkoutDraft = { v: 1; savedAt: number; userId: string; title: string; templateId: string; programId: string; startedAt: string | null; unit: Unit; rows: any[]; rest: WorkoutDraftRest | null };
 export function serializeDraft(d: Omit<WorkoutDraft, "v" | "savedAt">): string {
   return JSON.stringify({ v: 1, savedAt: Date.now(), ...d });
 }
-export function parseDraft(raw: string | null | undefined): WorkoutDraft | null {
+// C4: validate every SET, not just the row shell. A corrupt set (null, or a
+// non-numeric weight/reps) used to pass validation and then white-screen
+// /workouts at render time (s.weight on null throws, and there is no error
+// boundary). Bad sets are dropped; a row left with no valid sets is dropped.
+function sanitizeDraftSet(s: any): any | null {
+  if (!s || typeof s !== "object" || Array.isArray(s)) return null;
+  const weight = Number(s.weight), reps = Number(s.reps);
+  if (!Number.isFinite(weight) || !Number.isFinite(reps)) return null;
+  const restSeconds = Number(s.restSeconds);
+  return { weight, reps, type: typeof s.type === "string" ? s.type : "working",
+    rpe: typeof s.rpe === "string" ? s.rpe : (typeof s.rpe === "number" && Number.isFinite(s.rpe) ? String(s.rpe) : ""),
+    restSeconds: Number.isFinite(restSeconds) ? restSeconds : 90, done: s.done === true };
+}
+export function parseDraft(raw: string | null | undefined, opts?: { userId?: string | null; now?: number }): WorkoutDraft | null {
   if (!raw) return null;
   try {
     const d = JSON.parse(raw);
     if (!d || d.v !== 1 || !Array.isArray(d.rows)) return null;
-    for (const r of d.rows) { if (!r || typeof r.exerciseId !== "string" || !Array.isArray(r.sets)) return null; }
-    return { v: 1, savedAt: Number(d.savedAt) || 0, title: typeof d.title === "string" ? d.title : "Workout",
+    const savedAt = Number(d.savedAt) || 0;
+    const now = opts?.now ?? Date.now();
+    if (!savedAt || now - savedAt > WORKOUT_DRAFT_TTL_MS) return null; // C3: expired (or undated) draft
+    const userId = typeof d.userId === "string" ? d.userId : "";
+    if (opts?.userId && userId !== opts.userId) return null; // C1: not the signed-in user's draft
+    const rows: any[] = [];
+    for (const r of d.rows) {
+      if (!r || typeof r.exerciseId !== "string" || !Array.isArray(r.sets)) return null;
+      const sets = r.sets.map(sanitizeDraftSet).filter(Boolean);
+      if (!sets.length) continue; // every set was corrupt — drop the row rather than crash on it
+      rows.push({ ...r, sets });
+    }
+    if (!rows.length) return null;
+    // Rest timer state rides along so a reload mid-rest restores the banner
+    // with its original end time instead of silently dropping it.
+    const rest = d.rest && typeof d.rest === "object" && Number.isFinite(Number(d.rest.endsAt)) && Number(d.rest.endsAt) > 0 && Number.isFinite(Number(d.rest.totalSec))
+      ? { endsAt: Number(d.rest.endsAt), totalSec: Number(d.rest.totalSec), label: typeof d.rest.label === "string" ? d.rest.label : "" } : null;
+    return { v: 1, savedAt, userId, title: typeof d.title === "string" ? d.title : "Workout",
       templateId: typeof d.templateId === "string" ? d.templateId : "", programId: typeof d.programId === "string" ? d.programId : "",
-      startedAt: typeof d.startedAt === "string" ? d.startedAt : null, unit: d.unit === "lbs" ? "lbs" : "kg", rows: d.rows };
+      startedAt: typeof d.startedAt === "string" ? d.startedAt : null, unit: d.unit === "lbs" ? "lbs" : "kg", rows, rest };
   } catch { return null; }
+}
+// C5: the rebuilt set rows had no client-side bounds — one out-of-range value
+// (RPE 11, negative reps) failed the ENTIRE save with a raw server error.
+// Inputs are clamped inline to the same ranges the server enforces.
+export function clampSetInput(field: "weight" | "reps" | "rpe" | "restSeconds", value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  if (field === "weight") return Math.min(1000, Math.max(0, value));
+  if (field === "reps") return Math.min(1000, Math.max(0, Math.round(value)));
+  if (field === "rpe") return Math.min(10, Math.max(1, value));
+  return Math.min(86400, Math.max(0, Math.round(value))); // restSeconds
 }
 // Warm-up calculator: percentage ramp before the working weight, rounded to
 // the nearest loadable step. Unit-agnostic (pass step in the same unit).

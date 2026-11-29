@@ -15,6 +15,13 @@
   --font-mono: var(--font-geist-mono);
 }
 
+html {
+  /* M1 leftover: the sticky header (~73px) overlapped rows that the browser
+     scrolled into view (focused fields, anchored content). Reserve space
+     above the scroll position so content lands BELOW the header. */
+  scroll-padding-top: 5.5rem;
+}
+
 body {
   background: var(--background);
   color: var(--foreground);

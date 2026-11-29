@@ -1,11 +1,12 @@
 "use client"; import { useEffect, useMemo, useRef, useState } from "react"; import { useSearchParams } from "next/navigation"; import { Suspense } from "react";
-import { kgToUnit, unitToKg, fmtWeight, fmtDurationMin, fmtElapsed, suggestNextWeight, historySets, plateCalc, warmupSets, PLATES_KG, PLATES_LBS, WORKOUT_DRAFT_KEY, serializeDraft, parseDraft, type Unit } from "@/lib/utils";
+import { kgToUnit, unitToKg, fmtWeight, fmtDurationMin, fmtElapsed, suggestNextWeight, historySets, plateCalc, warmupSets, PLATES_KG, PLATES_LBS, WORKOUT_DRAFT_KEY, draftKeyFor, serializeDraft, parseDraft, clampSetInput, type Unit } from "@/lib/utils";
 type SetRow={weight:number;reps:number;type:string;rpe:string;restSeconds:number;done:boolean};
 type ExRow={exerciseId:string;nameSnapshot:string;targetRepMax:number;supersetGroup?:string;sets:SetRow[]};
 type RestState={endsAt:number;totalSec:number;label:string}|null;
 function Inner(){ const sp = useSearchParams();
   const [history,setHistory]=useState<any[]>([]); const [exercises,setExercises]=useState<any[]>([]); const [templates,setTemplates]=useState<any[]>([]); const [programs,setPrograms]=useState<any[]>([]);
   const [unit,setUnit]=useState<Unit>("kg"); const [unitLoaded,setUnitLoaded]=useState(false); const [title,setTitle]=useState("Workout"); const [rows,setRows]=useState<ExRow[]>([]);
+  const [meId,setMeId]=useState(""); // C1: drafts are owned — restore/save only under the signed-in user's key
   const [templateId,setTemplateId]=useState(""); const [programId,setProgramId]=useState("");
   const [startedAt,setStartedAt]=useState<string|null>(null); const [msg,setMsg]=useState(""); const [saving,setSaving]=useState(false);
   // (b) auth/loading state so we never flash a false "login required"
@@ -19,26 +20,38 @@ function Inner(){ const sp = useSearchParams();
   const [pendingTemplate,setPendingTemplate]=useState(""); // N4: template picked before the unit finished loading
   function load(){ fetch("/api/sessions").then(r=>r.json()).then(d=>setHistory(d.sessions||[])).catch(()=>{}).finally(()=>setHistLoaded(true)); fetch("/api/exercises").then(r=>r.json()).then(d=>setExercises(d.exercises||[]));
     fetch("/api/templates").then(r=>r.json()).then(d=>setTemplates(d.templates||[])); fetch("/api/programs").then(r=>r.json()).then(d=>setPrograms(d.programs||[]));
-    fetch("/api/auth/me").then(r=>r.json()).then(d=>{ if(d.user?.preferredUnit) setUnit(d.user.preferredUnit); setUnitLoaded(true); setAuthState(d.user?"in":"out"); }).catch(()=>{ setUnitLoaded(true); setAuthState("out"); }); }
+    fetch("/api/auth/me").then(r=>r.json()).then(d=>{ if(d.user?.preferredUnit) setUnit(d.user.preferredUnit); if(d.user?._id) setMeId(String(d.user._id)); setUnitLoaded(true); setAuthState(d.user?"in":"out"); }).catch(()=>{ setUnitLoaded(true); setAuthState("out"); }); }
   useEffect(load,[]);
   // N5: persist the in-progress workout as a local draft. Restore runs once on
   // mount (unless a template link is being followed — that action wins), every
   // later change re-saves, and finishing or discarding clears it. A reload or
   // an accidental tab close on the phone no longer wipes unsaved work.
   const draftUnitRef = useRef<Unit|null>(null);
-  const draftSaveSkipRef = useRef(true);
-  useEffect(()=>{ if(sp.get("template")) return; try { const d=parseDraft(localStorage.getItem(WORKOUT_DRAFT_KEY));
-    if(d && d.rows.length){ setTitle(d.title); setRows(d.rows); setTemplateId(d.templateId); setProgramId(d.programId); setStartedAt(d.startedAt); draftUnitRef.current=d.unit;
-      setMsg("Restored your in-progress workout from this device — it is kept saved here as you go. Finish to save it, or Discard to clear it."); } } catch {} },[]);
+  const draftRestoredRef = useRef(false);
+  // C1/C2: restore runs only once we know WHO is signed in and WHAT their
+  // unit is. The old code restored on mount (before /api/auth/me resolved)
+  // and the save effect then re-persisted the draft labelled with the
+  // still-default "kg" unit while the rows were lbs numbers — on the next
+  // visit those numbers were converted a second time (198 lb became ~436 lb).
+  // Now: restore is keyed to the user, refuses drafts owned by someone else,
+  // and saving is blocked until restore has run AND the unit is known.
+  useEffect(()=>{ if(authState==="loading") return;
+    try { localStorage.removeItem(WORKOUT_DRAFT_KEY); } catch {} // pre-C1 shared-key drafts are ownerless — never restore them into anyone's session
+    if(authState!=="in" || !meId || sp.get("template")){ draftRestoredRef.current=true; return; }
+    try { const d=parseDraft(localStorage.getItem(draftKeyFor(meId)), { userId: meId });
+      if(d && d.rows.length){ setTitle(d.title); setRows(d.rows); setTemplateId(d.templateId); setProgramId(d.programId); setStartedAt(d.startedAt); draftUnitRef.current=d.unit;
+        if(d.rest && d.rest.endsAt>Date.now()) setRest(d.rest); // a rest in progress survives the reload too
+        setMsg(`Restored your in-progress workout from this device (saved ${new Date(d.savedAt).toLocaleString()}) — it is kept saved here as you go. Finish to save it, or Discard to clear it.`); } } catch {}
+    draftRestoredRef.current=true; },[authState,meId]);
   // If the draft was logged in the other unit, convert its weights once the
   // real unit preference arrives so the numbers stay true.
   useEffect(()=>{ if(unitLoaded && draftUnitRef.current && draftUnitRef.current!==unit){ const from=draftUnitRef.current;
     setRows(prev=>prev.map(r=>({ ...r, sets: r.sets.map(s=>({ ...s, weight: kgToUnit(unitToKg(s.weight||0, from), unit) })) }))); draftUnitRef.current=unit; } },[unitLoaded,unit]);
-  useEffect(()=>{ if(draftSaveSkipRef.current){ draftSaveSkipRef.current=false; return; }
-    try { if(!rows.length) localStorage.removeItem(WORKOUT_DRAFT_KEY);
-      else localStorage.setItem(WORKOUT_DRAFT_KEY, serializeDraft({ title, templateId, programId, startedAt, unit, rows })); } catch {} },[rows,title,templateId,programId,startedAt,unit]);
-  function discard(){ setRows([]); setStartedAt(null); setTemplateId(""); setProgramId(""); setRest(null); draftUnitRef.current=null; appliedTemplateRef.current="";
-    try { localStorage.removeItem(WORKOUT_DRAFT_KEY); } catch {} setMsg("Workout discarded — nothing was saved."); }
+  useEffect(()=>{ if(!draftRestoredRef.current || !unitLoaded || authState!=="in" || !meId) return; // C2 guard: never persist before the unit (and owner) are known
+    try { if(!rows.length) localStorage.removeItem(draftKeyFor(meId));
+      else localStorage.setItem(draftKeyFor(meId), serializeDraft({ userId: meId, title, templateId, programId, startedAt, unit: draftUnitRef.current ?? unit, rows, rest })); } catch {} },[rows,title,templateId,programId,startedAt,unit,rest,unitLoaded,authState,meId]);
+  function discard(){ setRows([]); setTitle("Workout"); setStartedAt(null); setTemplateId(""); setProgramId(""); setRest(null); draftUnitRef.current=null; appliedTemplateRef.current="";
+    try { localStorage.removeItem(draftKeyFor(meId)); localStorage.removeItem(WORKOUT_DRAFT_KEY); } catch {} setMsg("Workout discarded — nothing was saved."); }
   // Elapsed timer: tick every second while a workout is in progress
   useEffect(()=>{ if(!startedAt){ setElapsed(0); return; } const update=()=>setElapsed(Math.max(0,Math.floor((Date.now()-new Date(startedAt).getTime())/1000))); update(); const iv=setInterval(update,1000); return ()=>clearInterval(iv); },[startedAt]);
   // Rest countdown: tick every 250ms from endsAt so it lands on 0 cleanly
@@ -74,13 +87,18 @@ function Inner(){ const sp = useSearchParams();
     // entirely, and each kept set persists its real done state.
     const keptRows = rows.map(x=>({ ...x, sets: x.sets.filter(s=>s.done) })).filter(x=>x.sets.length>0);
     if(!keptRows.length){ setMsg("Tick at least one set as done (✓) before finishing — unticked sets are not saved."); return; }
+    // C5: a ticked set with an empty weight would save as a 0 kg completed set
+    // (Number("") === 0 and the server allows 0) — the exact invented-zero
+    // history R1 had to guard against. Refuse, and name the set.
+    const zeroSet = keptRows.flatMap(x=>x.sets.map(s=>({ x, s }))).find(({ s })=>!(s.weight>0));
+    if(zeroSet){ setMsg(`"${zeroSet.x.nameSnapshot}" has a ticked set with no weight — enter its weight (in ${unit}) before finishing, or untick it. A ticked set with an empty weight would be saved as 0 kg.`); return; }
     setSaving(true);
     const start = startedAt ? new Date(startedAt) : new Date(); const end = new Date(); const durationMin = Math.max(0, Math.round((end.getTime()-start.getTime())/60000));
     const body={ title, programId: programId||undefined, templateId: templateId||undefined, startedAt: start.toISOString(), completedAt: end.toISOString(), durationMin, status:"completed",
       exercises: keptRows.map((x,i)=>({ exerciseId:x.exerciseId, nameSnapshot:x.nameSnapshot, order:i, sets:x.sets.map((s,j)=>({ setNumber:j+1, weightKg: unitToKg(s.weight||0, unit), reps:s.reps||0, type:s.type, rpe:s.rpe?Number(s.rpe):undefined, restSeconds:s.restSeconds, isCompleted:true })) })) };
     try { const r=await fetch("/api/sessions",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)}); const d=await r.json();
       // L12: the PR count shown is the server's actual created count (d.newPRs).
-      if(r.ok){ setMsg(`Workout saved (${fmtDurationMin(durationMin)})${d.newPRs?` — ${d.newPRs} new PR record${d.newPRs>1?"s":""} across all metrics!`:""}`); setRows([]); setStartedAt(null); setTemplateId(""); setRest(null); appliedTemplateRef.current=""; draftUnitRef.current=null; try { localStorage.removeItem(WORKOUT_DRAFT_KEY); } catch {} load(); }
+      if(r.ok){ setMsg(`Workout saved (${fmtDurationMin(durationMin)})${d.newPRs?` — ${d.newPRs} new PR record${d.newPRs>1?"s":""} across all metrics!`:""}`); setRows([]); setStartedAt(null); setTemplateId(""); setRest(null); appliedTemplateRef.current=""; draftUnitRef.current=null; try { localStorage.removeItem(draftKeyFor(meId)); localStorage.removeItem(WORKOUT_DRAFT_KEY); } catch {} load(); }
       else setMsg(d.error||"Login required to save workouts."); } finally { setSaving(false); } }
   const suggestionFor = useMemo(()=> (row:ExRow)=>{ const prev=prevFor(row.exerciseId); if(!prev) return null; const working=(prev.sets||[]).filter((s:any)=>s.type!=="warmup"); if(!working.length) return null; return suggestNextWeight(working.map((s:any)=>({weightKg:s.weightKg,reps:s.reps})), row.targetRepMax); },[history]);
   // Calculators (plate loading + warm-up ramp), computed in the user's unit.
@@ -98,14 +116,14 @@ function Inner(){ const sp = useSearchParams();
   {authState==="loading"&&<p className="rounded-2xl border border-zinc-800 bg-zinc-900 p-4 text-sm text-zinc-300">Loading your workout…</p>}
   {authState==="out"&&<p className="rounded-2xl border border-zinc-800 bg-zinc-900 p-4 text-sm text-zinc-300">You are not logged in — you can plan a workout here, but saving requires login.</p>}
   <div className="rounded-2xl border border-zinc-800 bg-zinc-900 p-5 space-y-4"><h2 className="font-bold">Live workout</h2>
-  <div className="grid gap-3 sm:grid-cols-2"><select className="w-full min-w-0 max-w-full rounded bg-zinc-800 p-3" value={templateId} onChange={e=>applyTemplate(e.target.value)}><option value="">Start from a template (recommended)…</option>{templates.map((t:any)=><option key={t._id} value={t._id}>{t.name} — {programs.find((p:any)=>p._id===t.programId)?.name||"Program"}</option>)}</select>
+  <div className="grid gap-3 sm:grid-cols-2"><select className="w-full min-w-0 max-w-full rounded bg-zinc-800 p-3" value={templateId} onChange={e=>applyTemplate(e.target.value)}><option value="">Start from a template…</option>{templates.map((t:any)=><option key={t._id} value={t._id}>{t.name} — {programs.find((p:any)=>p._id===t.programId)?.name||"Program"}</option>)}</select>
   <select className="w-full min-w-0 max-w-full rounded bg-zinc-800 p-3" defaultValue="" onChange={e=>addExercise(e.target.value)}><option value="" disabled>+ Add exercise (blank workout)</option>{exercises.map((e:any)=><option key={e._id} value={e._id}>{e.name} — {e.majorTargetGroup}</option>)}</select></div>
   {pendingTemplate&&<p className="text-xs text-amber-400">Loading your unit preference before applying the template, so prefilled weights convert correctly…</p>}
   <input className="w-full rounded bg-zinc-800 p-3" value={title} onChange={e=>setTitle(e.target.value)}/>
   <div className="flex flex-wrap items-center gap-3">{!startedAt ? <button onClick={start} className="rounded bg-emerald-600 px-5 py-2.5 font-semibold text-white">▶ Start workout</button> : <span className="text-sm text-emerald-400">In progress — elapsed <span className="font-mono font-bold text-emerald-300">{fmtElapsed(elapsed)}</span> <span className="text-zinc-400">(since {new Date(startedAt).toLocaleTimeString()})</span></span>}</div>
   {rest&&<div className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-orange-600 px-4 py-3 text-white" role="timer" aria-live="polite"><span className="font-semibold">⏱ Rest: <span className="font-mono text-xl font-bold">{fmtElapsed(restLeft)}</span> <span className="text-sm text-orange-100">— {rest.label}. Next set when it hits 0.</span></span><span className="flex gap-2"><button onClick={()=>setRest(r=>r?{...r,endsAt:r.endsAt+30000,totalSec:r.totalSec+30}:r)} className="rounded bg-black/30 px-3 py-1.5 text-sm font-semibold">+30s</button><button onClick={()=>setRest(null)} className="rounded bg-black/30 px-3 py-1.5 text-sm font-semibold">Skip rest ✕</button></span></div>}
   {rows.map((row,ri)=>{ const prev=prevFor(row.exerciseId); const sugg=suggestionFor(row);
-    return <div key={ri} className={`rounded-xl bg-zinc-800/60 p-3 ${row.supersetGroup?"border-l-4 border-sky-500":""}`}><div className="flex flex-wrap items-baseline justify-between gap-2"><p className="font-semibold">{row.nameSnapshot}{row.supersetGroup&&<span className="ml-2 rounded bg-sky-700 px-2 py-0.5 text-xs font-semibold text-white">Superset {row.supersetGroup} — no rest until the group is done</span>}</p>
+    return <div key={ri} className={`scroll-mt-24 rounded-xl bg-zinc-800/60 p-3 ${row.supersetGroup?"border-l-4 border-sky-500":""}`}><div className="flex flex-wrap items-baseline justify-between gap-2"><p className="font-semibold">{row.nameSnapshot}{row.supersetGroup&&<span className="ml-2 rounded bg-sky-700 px-2 py-0.5 text-xs font-semibold text-white">Superset {row.supersetGroup} — no rest until the group is done</span>}</p>
     {prev&&<p className="text-xs text-zinc-300">Last time: {(prev.sets||[]).map((s:any)=>fmtWeight(s.weightKg,unit)+"×"+s.reps+(s.rpe?` @${s.rpe}`:"")).join(" · ")}</p>}</div>
     {sugg&&<p className="text-xs text-orange-300">Suggestion: try {fmtWeight(sugg.weightKg, unit)} — {sugg.reason} (already prefilled below)</p>}
     {/* M3: the old 7-across grid crushed every field on a phone ("RP" for RPE,
@@ -113,15 +131,15 @@ function Inner(){ const sp = useSearchParams();
         set is now its own block: a header row (Set N, full-width type select,
         a 44px done button) and a labelled 4-field grid, so nothing truncates
         and every field is named without relying on placeholders. */}
-    {row.sets.map((s,si)=><div key={si} className="mt-2 rounded-lg border border-zinc-700/40 bg-zinc-900/40 p-2.5">
+    {row.sets.map((s,si)=><div key={si} className="mt-2 scroll-mt-24 rounded-lg border border-zinc-700/40 bg-zinc-900/40 p-2.5">
       <div className="flex items-center gap-2"><span className="shrink-0 whitespace-nowrap text-sm font-medium text-zinc-200">Set {si+1}</span>
       <select aria-label={`Set ${si+1} type`} className="min-w-0 flex-1 rounded bg-zinc-900 p-2 text-sm ring-1 ring-zinc-700/60" value={s.type} onChange={e=>updateSet(ri,si,{type:e.target.value})}><option value="warmup">Warm-up</option><option value="working">Working</option><option value="drop">Drop</option><option value="failure">Failure</option><option value="backoff">Back-off</option></select>
       <button aria-pressed={s.done} title={s.done?"Done — tap to undo":"Mark set done (starts rest timer)"} className={`flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded font-bold text-white ${s.done?"bg-emerald-600":"bg-zinc-700"}`} onClick={()=>toggleDone(ri,si)}>✓</button></div>
       <div className="mt-2 grid grid-cols-2 gap-2 min-[420px]:grid-cols-4">
-      <label className="block text-[11px] font-medium uppercase tracking-wide text-zinc-400">Weight ({unit})<input type="number" inputMode="decimal" className="mt-0.5 w-full min-w-0 rounded bg-zinc-900 p-2 text-sm normal-case tracking-normal ring-1 ring-zinc-700/60" value={s.weight||""} onChange={e=>updateSet(ri,si,{weight:Number(e.target.value)})}/></label>
-      <label className="block text-[11px] font-medium uppercase tracking-wide text-zinc-400">Reps<input type="number" inputMode="numeric" className="mt-0.5 w-full min-w-0 rounded bg-zinc-900 p-2 text-sm normal-case tracking-normal ring-1 ring-zinc-700/60" value={s.reps||""} onChange={e=>updateSet(ri,si,{reps:Number(e.target.value)})}/></label>
-      <label className="block text-[11px] font-medium uppercase tracking-wide text-zinc-400">RPE<input type="number" inputMode="decimal" className="mt-0.5 w-full min-w-0 rounded bg-zinc-900 p-2 text-sm normal-case tracking-normal ring-1 ring-zinc-700/60" value={s.rpe} onChange={e=>updateSet(ri,si,{rpe:e.target.value})}/></label>
-      <label className="block text-[11px] font-medium uppercase tracking-wide text-zinc-400">Rest (sec)<input type="number" inputMode="numeric" className="mt-0.5 w-full min-w-0 rounded bg-zinc-900 p-2 text-sm normal-case tracking-normal ring-1 ring-zinc-700/60" value={s.restSeconds||""} onChange={e=>updateSet(ri,si,{restSeconds:Number(e.target.value)})}/></label>
+      <label className="block text-[11px] font-medium uppercase tracking-wide text-zinc-400">Weight ({unit})<input type="number" inputMode="decimal" min={0} max={1000} step="any" className="mt-0.5 w-full min-w-0 rounded bg-zinc-900 p-2 text-sm normal-case tracking-normal ring-1 ring-zinc-700/60" value={s.weight||""} onChange={e=>updateSet(ri,si,{weight:clampSetInput("weight",Number(e.target.value))})}/></label>
+      <label className="block text-[11px] font-medium uppercase tracking-wide text-zinc-400">Reps<input type="number" inputMode="numeric" min={0} max={1000} step={1} className="mt-0.5 w-full min-w-0 rounded bg-zinc-900 p-2 text-sm normal-case tracking-normal ring-1 ring-zinc-700/60" value={s.reps||""} onChange={e=>updateSet(ri,si,{reps:clampSetInput("reps",Number(e.target.value))})}/></label>
+      <label className="block text-[11px] font-medium uppercase tracking-wide text-zinc-400">RPE<input type="number" inputMode="decimal" min={1} max={10} step="any" className="mt-0.5 w-full min-w-0 rounded bg-zinc-900 p-2 text-sm normal-case tracking-normal ring-1 ring-zinc-700/60" value={s.rpe} onChange={e=>{ const v=e.target.value; updateSet(ri,si,{rpe: v===""? "" : String(clampSetInput("rpe",Number(v)))}); }}/></label>
+      <label className="block text-[11px] font-medium uppercase tracking-wide text-zinc-400">Rest (sec)<input type="number" inputMode="numeric" min={0} max={86400} step={1} className="mt-0.5 w-full min-w-0 rounded bg-zinc-900 p-2 text-sm normal-case tracking-normal ring-1 ring-zinc-700/60" value={s.restSeconds||""} onChange={e=>updateSet(ri,si,{restSeconds:clampSetInput("restSeconds",Number(e.target.value))})}/></label>
       </div></div>)}
     <button className="mt-2 text-sm text-orange-400" onClick={()=>setRows(prev=>prev.map((r,i)=> i!==ri? r : ({...r, sets:[...r.sets, {weight:0,reps:8,type:"working",rpe:"",restSeconds:90,done:false}]})))}>+ Add set</button></div>; })}
   {/* N8/M3: Finish (and Discard) exist ONLY while a workout is on the page —

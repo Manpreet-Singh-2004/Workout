@@ -1,9 +1,12 @@
 "use client";
 import Link from "next/link"; import { useEffect, useState } from "react"; import { Dumbbell, Menu, X } from "lucide-react";
+import { WORKOUT_DRAFT_KEY } from "@/lib/utils";
 const LINKS = [["/dashboard","Dashboard"],["/exercises","Exercises"],["/programs","Programs"],["/workouts","Workouts"],["/templates","Templates"],["/progress","Progress"],["/settings","Settings"]] as const;
 export default function Nav(){ const [user,setUser]=useState<any>(undefined); const [open,setOpen]=useState(false);
   useEffect(()=>{ fetch("/api/auth/me").then(r=>r.json()).then(d=>setUser(d.user||null)).catch(()=>setUser(null)); },[]);
-  async function logout(){ await fetch("/api/auth/logout",{method:"POST"}); location.href="/"; }
+  async function logout(){ // C1: signing out clears any in-progress workout draft on this device, so the next person who signs in here never inherits it
+    try { for(let i=localStorage.length-1;i>=0;i--){ const k=localStorage.key(i); if(k && k.startsWith(WORKOUT_DRAFT_KEY)) localStorage.removeItem(k); } } catch {}
+    await fetch("/api/auth/logout",{method:"POST"}); location.href="/"; }
   const authBits = user===undefined ? <span className="text-zinc-500">…</span> : user ? <><span className="text-zinc-400">{user.name}</span><button onClick={logout} className="rounded bg-zinc-800 px-3 py-1.5">Logout</button></> : <><Link href="/login" onClick={()=>setOpen(false)} className="rounded bg-zinc-800 px-3 py-1.5">Login</Link><Link href="/register" onClick={()=>setOpen(false)} className="rounded bg-orange-600 px-3 py-1.5 text-white">Sign up</Link></>;
   // M1: on phones the full link row overflowed the header and half the app was
   // unreachable (no hamburger). Now: one slim header row with a menu button on
