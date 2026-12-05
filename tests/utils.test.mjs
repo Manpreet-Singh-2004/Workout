@@ -18,7 +18,9 @@ const { epley1RM, suggestNextWeight, kgToUnit, unitToKg, localDateKey, completed
   fmtDurationMin, historySets, dailyPoints, latestPerField, missedPlannedDates,
   plateCalc, PLATES_KG, warmupSets, dedupePRs, serializeDraft, parseDraft,
   clampSetInput, draftKeyFor, WORKOUT_DRAFT_KEY, WORKOUT_DRAFT_TTL_MS,
-  convertUnitValue, convertUnitString, workoutsHint, settingsWeightNote, progressWeightNote } =
+  convertUnitValue, convertUnitString, workoutsHint, settingsWeightNote, progressWeightNote,
+  groupsNeedingTraining, exercisesForGroup, parsePickParam, prevPerformanceFor,
+  prefillFromPrev, buildPickedRows, mergePickedRows } =
   await import(pathToFileURL(path.join(outDir, "utils.js")).href);
 
 test("Epley 1RM: 60x8", () => assert.equal(epley1RM(60, 8), 76));
@@ -327,4 +329,82 @@ test("re-test #7 page strings: placeholder + note builders wired in", () => {
   assert.ok(!navSrc.includes("sticky top-0")); // the header class must not be sticky (the word survives in comments)
   const layoutSrc = readCompiled(path.join(root, "src", "app", "layout.tsx"), "utf8");
   assert.ok(layoutSrc.includes('id="app-scroll"') && layoutSrc.includes("overflow-y-auto") && layoutSrc.includes("h-dvh"));
+});
+// --- Guided Start Workout flow ----------------------------------------------
+// Dashboard -> /workouts/start -> /workouts?pick=... The helpers are the REAL
+// utils functions the pages call, compiled above — no mirrors.
+test("start flow: needs-training = groups with no primary sets this week", () => {
+  assert.deepEqual(groupsNeedingTraining(["Back", "Chest", "Legs"], { Back: 12, Legs: 0 }), ["Chest", "Legs"]);
+  assert.deepEqual(groupsNeedingTraining(["Back"], { Back: 1 }), []);
+  assert.deepEqual(groupsNeedingTraining([], {}), []);
+  assert.deepEqual(groupsNeedingTraining(["Back"], {}), ["Back"]); // nothing trained yet -> everything needs training
+});
+test("start flow: exercisesForGroup matches target OR major group", () => {
+  const exs = [{ name: "A", targetMuscleGroup: "Back", majorTargetGroup: "Lats" },
+               { name: "B", targetMuscleGroup: "Chest", majorTargetGroup: "Upper Chest" },
+               { name: "C", targetMuscleGroup: "Legs", majorTargetGroup: "Back" }];
+  assert.deepEqual(exercisesForGroup(exs, "Back").map(e => e.name), ["A", "C"]);
+  assert.deepEqual(exercisesForGroup(exs, "Lats").map(e => e.name), ["A"]);
+  assert.deepEqual(exercisesForGroup(exs, "Triceps"), []);
+  assert.deepEqual(exercisesForGroup(exs, ""), []);
+});
+test("start flow: parsePickParam dedupes, trims and drops blanks", () => {
+  assert.deepEqual(parsePickParam("a,b,a,, c ,"), ["a", "b", "c"]);
+  assert.deepEqual(parsePickParam(""), []);
+  assert.deepEqual(parsePickParam(null), []);
+  assert.deepEqual(parsePickParam(undefined), []);
+});
+const startSessions = [
+  { title: "Newer", startedAt: "2026-12-03T10:00:00Z", exercises: [{ exerciseId: "bench", nameSnapshot: "Bench Press", sets: [{ weightKg: 60, reps: 10, type: "working", isCompleted: true }, { weightKg: 60, reps: 12, type: "working", isCompleted: true }] }] },
+  { title: "Older", startedAt: "2026-12-01T10:00:00Z", exercises: [{ exerciseId: "bench", nameSnapshot: "Bench Press", sets: [{ weightKg: 55, reps: 10, type: "working", isCompleted: true }] },
+                                                                  { exerciseId: "row", nameSnapshot: "Barbell Row", sets: [{ weightKg: 0, reps: 8, type: "working", isCompleted: true }] }] },
+];
+test("start flow: prevPerformanceFor takes the newest session with REAL sets", () => {
+  const prev = prevPerformanceFor(startSessions, "bench");
+  assert.equal(prev.sets.length, 2); assert.equal(prev.sets[0].weightKg, 60); // newer session wins over the 55 kg one
+  assert.equal(prevPerformanceFor(startSessions, "row"), null); // only invented 0 kg history -> no previous performance
+  assert.equal(prevPerformanceFor(startSessions, "nope"), null);
+  assert.equal(prevPerformanceFor([], "bench"), null);
+  assert.equal(prevPerformanceFor(undefined, "bench"), null);
+});
+test("start flow: prefillFromPrev keeps the last weight unless every set hit the top", () => {
+  const pf = prefillFromPrev(prevPerformanceFor(startSessions, "bench"), 12); // 10 then 12 reps: not all at top
+  assert.equal(pf.weightKg, 60); assert.equal(pf.reps, 12);
+  const topped = prefillFromPrev({ sets: [{ weightKg: 40, reps: 12, type: "working" }, { weightKg: 40, reps: 12, type: "working" }] }, 12);
+  assert.equal(topped.weightKg, 42.5); // all hit top of range -> suggested increment
+  assert.equal(prefillFromPrev({ sets: [{ weightKg: 20, reps: 10, type: "warmup" }] }, 12), null); // warm-ups alone are not a performance
+  assert.equal(prefillFromPrev(null, 12), null);
+});
+const startLib = [{ _id: "bench", name: "Bench Press" }, { _id: "row", name: "Barbell Row" }, { _id: "squat", name: "Squat" }];
+test("start flow: buildPickedRows dedupes, skips unknown ids, prefills 3 sets", () => {
+  const rows = buildPickedRows(["bench", "bench", "ghost", "row"], startLib, startSessions, "kg");
+  assert.equal(rows.length, 2); // duplicate bench collapsed, unknown id skipped
+  assert.equal(rows[0].exerciseId, "bench"); assert.equal(rows[0].nameSnapshot, "Bench Press");
+  assert.equal(rows[0].sets.length, 3); // template behaviour: 3 sets
+  assert.equal(rows[0].sets[0].weight, 60); assert.equal(rows[0].sets[0].reps, 12); assert.equal(rows[0].sets[0].done, false);
+  assert.equal(rows[1].exerciseId, "row"); assert.equal(rows[1].sets[0].weight, 0); assert.equal(rows[1].sets[0].reps, 10); // no real history -> blank defaults
+  assert.deepEqual(buildPickedRows([], startLib, startSessions, "kg"), []);
+});
+test("start flow: buildPickedRows converts the prefill into the user's unit", () => {
+  const rows = buildPickedRows(["bench"], startLib, startSessions, "lbs");
+  assert.equal(rows[0].sets[0].weight, 132.3); // 60 kg in lbs, not a relabelled 60
+});
+test("start flow: mergePickedRows never duplicates an exercise already in the workout", () => {
+  const existing = [{ exerciseId: "bench", nameSnapshot: "Bench Press", sets: [] }];
+  const picked = buildPickedRows(["bench", "squat"], startLib, startSessions, "kg");
+  const merged = mergePickedRows(existing, picked);
+  assert.equal(merged.length, 2); assert.equal(merged[0], existing[0]); assert.equal(merged[1].exerciseId, "squat");
+  assert.deepEqual(mergePickedRows(merged, picked), merged); // re-applying the same pick is a no-op
+});
+test("start flow wiring: dashboard button, start page, workouts pick hand-off", () => {
+  const dashSrc = readCompiled(path.join(root, "src", "app", "dashboard", "page.tsx"), "utf8");
+  assert.ok(dashSrc.includes('href="/workouts/start"')); // the prominent Start Workout button
+  const startSrc = readCompiled(path.join(root, "src", "app", "workouts", "start", "page.tsx"), "utf8");
+  assert.ok(startSrc.includes("exercisesForGroup"));       // group membership comes from the shared helper
+  assert.ok(startSrc.includes("neglectedGroups"));         // needs-training reuses the analytics definition
+  assert.ok(startSrc.includes("prevPerformanceFor"));      // last performances come from the shared helper
+  const workoutsSrc = readCompiled(path.join(root, "src", "app", "workouts", "page.tsx"), "utf8");
+  assert.ok(workoutsSrc.includes('sp.get("pick")'));        // the hand-off is consumed
+  assert.ok(workoutsSrc.includes("mergePickedRows(prev, picked)")); // functional, de-duplicating merge
+  assert.ok(workoutsSrc.includes('sp.get("template") || sp.get("pick")')); // a pick hand-off wins over draft restore
 });

@@ -29,6 +29,7 @@ export default function Dashboard(){ const [me,setMe]=useState<any>(undefined); 
     for(let d=new Date(from0); d<t0; d.setDate(d.getDate()+1)){ if(active.schedule.includes(d.getDay())) plannedElapsed++; } }
   const trackingSince = active?.createdAt ? new Date(active.createdAt).toLocaleDateString() : null;
   return <div className="space-y-6"><h1 className="text-3xl font-bold">Hey, {me.name} 👋</h1>
+  <Link href="/workouts/start" className="block rounded-2xl bg-orange-600 px-5 py-4 text-center text-lg font-bold text-white">▶ Start Workout</Link>
   <div className="grid gap-4 sm:grid-cols-4">{[{k:"Current weight",v:me.currentWeightKg?fmtWeight(me.currentWeightKg,unit):"—"},{k:"Goal",v:me.fitnessGoal?String(me.fitnessGoal).replaceAll("_"," "):"—",cap:true},{k:"Workouts (total)",v:a?.totalWorkouts??"—"},{k:"This week",v:a?`${a.thisWeekCount} · ${a.weeklyStreak} wk streak`:"—"}].map(({k,v,cap})=>/* R5c: no blanket `capitalize` — it turned "81.5 kg" into "81.5 Kg" */<div key={k} className="rounded-2xl border border-zinc-800 bg-zinc-900 p-4"><p className="text-xs text-zinc-400">{k}</p><p className={`mt-1 text-xl font-bold ${cap?"capitalize":""}`}>{v}</p></div>)}</div>
   <div className="rounded-2xl border border-zinc-800 bg-zinc-900 p-5"><h2 className="font-bold">Muscle-group sets — this week (from {a?new Date(a.weekStart).toLocaleDateString():""})</h2>
   <p className="text-xs text-zinc-400 mt-1">Primary sets count in full. Secondary-muscle sets are counted separately, never merged in.</p>

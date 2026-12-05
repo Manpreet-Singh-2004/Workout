@@ -194,6 +194,82 @@ export function clampSetInput(field: "weight" | "reps" | "rpe" | "restSeconds", 
   if (field === "rpe") return Math.min(10, Math.max(1, value));
   return Math.min(86400, Math.max(0, Math.round(value))); // restSeconds
 }
+// --- Guided Start Workout flow ---------------------------------------------
+// Dashboard -> /workouts/start -> /workouts?pick=... The helpers below are
+// the shared, testable core: the start screen and the workouts page must
+// agree on what "needs training", "last time" and "prefill" mean, so none of
+// them is re-implemented per page.
+// "Needs training" is the analytics definition, unchanged: a group with NO
+// primary sets this week (weeklyPrimary is keyed by targetMuscleGroup and
+// counts completed non-warmup sets — see src/app/api/analytics/route.ts).
+export function groupsNeedingTraining(allGroups: string[], weeklyPrimary: Record<string, number>): string[] {
+  return (allGroups || []).filter(g => !(weeklyPrimary?.[g] > 0));
+}
+// A group page lists an exercise when the group is its target group OR its
+// major (specific) group — the same $or the exercises API applies for its
+// ?group= filter, so the two can never disagree about membership.
+export function exercisesForGroup<T extends { targetMuscleGroup?: string; majorTargetGroup?: string }>(exercises: T[], group: string): T[] {
+  if (!group) return [];
+  return (exercises || []).filter(e => e.targetMuscleGroup === group || e.majorTargetGroup === group);
+}
+// The hand-off from the start screen to /workouts is a comma-separated id
+// list in the query string. Parsing de-duplicates and drops blanks, so a
+// hand-edited or double-fired URL can never queue the same exercise twice.
+export function parsePickParam(raw: string | null | undefined): string[] {
+  if (!raw) return [];
+  const seen = new Set<string>(); const out: string[] = [];
+  for (const part of raw.split(",")) { const id = part.trim(); if (id && !seen.has(id)) { seen.add(id); out.push(id); } }
+  return out;
+}
+// R1, shared: previous performance for an exercise = the most recent session
+// (callers pass sessions newest-first, as /api/sessions returns them) whose
+// entry for it contains REAL sets (historySets). Sessions whose only entry
+// is invented 0 kg sets are skipped; no real history anywhere -> null.
+export function prevPerformanceFor(sessions: any[] | undefined, exerciseId: string): any | null {
+  for (const s of sessions || []) {
+    const ex = (s.exercises || []).find((e: any) => String(e.exerciseId) === String(exerciseId));
+    if (!ex) continue;
+    const real = historySets(ex.sets);
+    if (real.length) return { ...ex, sets: real };
+  }
+  return null;
+}
+// L8, shared: prefill = the SUGGESTED next weight when a suggestion applies,
+// otherwise the last working set's weight; reps come from the last working
+// set. Warm-up sets never count as the previous performance.
+export function prefillFromPrev(prev: any | null, targetRepMax: number): { weightKg: number; reps: number; suggestion: any } | null {
+  if (!prev) return null;
+  const working = (prev.sets || []).filter((s: any) => s.type !== "warmup");
+  if (!working.length) return null;
+  const lastSet = working[working.length - 1];
+  const sugg = suggestNextWeight(working.map((s: any) => ({ weightKg: s.weightKg, reps: s.reps })), targetRepMax);
+  return { weightKg: sugg ? sugg.weightKg : lastSet.weightKg, reps: lastSet?.reps || 0, suggestion: sugg };
+}
+// Build the live-workout rows for a picked set of exercise ids, in pick
+// order. Unknown ids are skipped and duplicates collapse (parsePickParam
+// already dedupes; this guards the raw-array case too). Each row gets
+// setsPerExercise sets (3, matching template behaviour) prefilled from the
+// last performance in the user's unit, or blank defaults when there is none.
+export function buildPickedRows(pickedIds: string[], exercises: any[], sessions: any[], unit: Unit, setsPerExercise = 3): any[] {
+  const byId = new Map((exercises || []).map((e: any) => [String(e._id), e]));
+  const seen = new Set<string>(); const rows: any[] = [];
+  for (const id of pickedIds || []) {
+    const key = String(id);
+    if (seen.has(key)) continue; seen.add(key);
+    const ex = byId.get(key); if (!ex) continue;
+    const pf = prefillFromPrev(prevPerformanceFor(sessions, key), 12);
+    rows.push({ exerciseId: key, nameSnapshot: ex.name, targetRepMax: 12,
+      sets: Array.from({ length: Math.max(1, setsPerExercise) }, () => ({ weight: pf ? kgToUnit(pf.weightKg, unit) : 0, reps: pf?.reps || 10, type: "working", rpe: "", restSeconds: 90, done: false })) });
+  }
+  return rows;
+}
+// Merge picked rows into a workout already on the page WITHOUT ever adding
+// an exercise that is already there — the bulk-add path is functional and
+// idempotent, so re-applying the same pick is a no-op.
+export function mergePickedRows(existing: any[], picked: any[]): any[] {
+  const have = new Set((existing || []).map((r: any) => String(r.exerciseId)));
+  return [...(existing || []), ...(picked || []).filter((r: any) => !have.has(String(r.exerciseId)))];
+}
 // Warm-up calculator: percentage ramp before the working weight, rounded to
 // the nearest loadable step. Unit-agnostic (pass step in the same unit).
 export function warmupSets(working: number, step = 2.5) {

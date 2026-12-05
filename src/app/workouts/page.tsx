@@ -1,5 +1,5 @@
 "use client"; import { useEffect, useMemo, useRef, useState } from "react"; import { useSearchParams } from "next/navigation"; import { Suspense } from "react";
-import { kgToUnit, unitToKg, fmtWeight, fmtDurationMin, fmtElapsed, suggestNextWeight, historySets, plateCalc, warmupSets, PLATES_KG, PLATES_LBS, WORKOUT_DRAFT_KEY, draftKeyFor, serializeDraft, parseDraft, clampSetInput, convertUnitString, workoutsHint, type Unit } from "@/lib/utils";
+import { kgToUnit, unitToKg, fmtWeight, fmtDurationMin, fmtElapsed, suggestNextWeight, plateCalc, warmupSets, PLATES_KG, PLATES_LBS, WORKOUT_DRAFT_KEY, draftKeyFor, serializeDraft, parseDraft, clampSetInput, convertUnitString, workoutsHint, prevPerformanceFor, prefillFromPrev, parsePickParam, buildPickedRows, mergePickedRows, type Unit } from "@/lib/utils";
 type SetRow={weight:number;reps:number;type:string;rpe:string;restSeconds:number;done:boolean};
 type ExRow={exerciseId:string;nameSnapshot:string;targetRepMax:number;supersetGroup?:string;sets:SetRow[]};
 type RestState={endsAt:number;totalSec:number;label:string}|null;
@@ -16,6 +16,7 @@ function Inner(){ const sp = useSearchParams();
   // L7: rest timer as a real countdown state with dismiss
   const [rest,setRest]=useState<RestState>(null); const [restLeft,setRestLeft]=useState(0);
   const appliedTemplateRef = useRef<string>("");
+  const appliedPickRef = useRef<string>(""); // guided start flow: ?pick= hand-off applied once
   const [histLoaded,setHistLoaded]=useState(false); // R3: history loading state
   const [pendingTemplate,setPendingTemplate]=useState(""); // N4: template picked before the unit finished loading
   // D2: history is fetched with cache:"no-store" and only replaced when the
@@ -28,7 +29,8 @@ function Inner(){ const sp = useSearchParams();
     fetch("/api/auth/me").then(r=>r.json()).then(d=>{ if(d.user?.preferredUnit) setUnit(d.user.preferredUnit); if(d.user?._id) setMeId(String(d.user._id)); setUnitLoaded(true); setAuthState(d.user?"in":"out"); }).catch(()=>{ setUnitLoaded(true); setAuthState("out"); }); }
   useEffect(load,[]);
   // N5: persist the in-progress workout as a local draft. Restore runs once on
-  // mount (unless a template link is being followed — that action wins), every
+  // mount (unless a template link or a guided-start ?pick= hand-off is being
+  // followed — that action wins), every
   // later change re-saves, and finishing or discarding clears it. A reload or
   // an accidental tab close on the phone no longer wipes unsaved work.
   const draftUnitRef = useRef<Unit|null>(null);
@@ -42,7 +44,7 @@ function Inner(){ const sp = useSearchParams();
   // and saving is blocked until restore has run AND the unit is known.
   useEffect(()=>{ if(authState==="loading") return;
     try { localStorage.removeItem(WORKOUT_DRAFT_KEY); } catch {} // pre-C1 shared-key drafts are ownerless — never restore them into anyone's session
-    if(authState!=="in" || !meId || sp.get("template")){ draftRestoredRef.current=true; return; }
+    if(authState!=="in" || !meId || sp.get("template") || sp.get("pick")){ draftRestoredRef.current=true; return; }
     try { const d=parseDraft(localStorage.getItem(draftKeyFor(meId)), { userId: meId });
       if(d && d.rows.length){ setTitle(d.title); setRows(d.rows); setTemplateId(d.templateId); setProgramId(d.programId); setStartedAt(d.startedAt); draftUnitRef.current=d.unit;
         if(d.rest && d.rest.endsAt>Date.now()) setRest(d.rest); // a rest in progress survives the reload too
@@ -68,14 +70,28 @@ function Inner(){ const sp = useSearchParams();
   // R1: previous performance = the most recent session whose entry for this
   // exercise contains REAL sets (completed, weight > 0). Pre-L6-fix sessions
   // full of invented 0 kg sets are skipped, so they can no longer poison
-  // "Last time", prefill or suggestions.
-  function prevFor(exerciseId:string){ for(const s of history){ const ex=(s.exercises||[]).find((e:any)=>e.exerciseId===exerciseId); if(!ex) continue; const real=historySets(ex.sets); if(real.length) return { ...ex, sets: real }; } return null; }
-  // L8: prefill uses the SUGGESTED weight when a suggestion applies, not the raw last weight.
-  function prefillFor(exerciseId:string, targetRepMax:number){ const prev=prevFor(exerciseId); if(!prev) return null;
-    const working=(prev.sets||[]).filter((s:any)=>s.type!=="warmup");
-    if(!working.length) return null; const lastSet=working[working.length-1];
-    const sugg=suggestNextWeight(working.map((s:any)=>({weightKg:s.weightKg,reps:s.reps})), targetRepMax);
-    return { weightKg: sugg? sugg.weightKg : lastSet.weightKg, reps: lastSet?.reps||0, suggestion: sugg }; }
+  // "Last time", prefill or suggestions. The logic lives in utils
+  // (prevPerformanceFor) so the guided start screen shares it exactly.
+  function prevFor(exerciseId:string){ return prevPerformanceFor(history, exerciseId); }
+  // L8: prefill uses the SUGGESTED weight when a suggestion applies, not the
+  // raw last weight (prefillFromPrev in utils, shared with the start flow).
+  function prefillFor(exerciseId:string, targetRepMax:number){ return prefillFromPrev(prevFor(exerciseId), targetRepMax); }
+  // Guided Start Workout flow: /workouts/start hands over the exercises
+  // picked for one muscle group as ?pick=id1,id2&group=Back. Applied ONCE,
+  // only after the exercises, the history AND the unit preference have all
+  // loaded (the same discipline as the template hand-off, so prefills are
+  // never computed against the wrong unit or an empty history). The merge is
+  // a functional update that de-duplicates by exerciseId, so this bulk path
+  // can never double-add; the manual dropdown keeps its own handler (D1 is
+  // a separate fix, deliberately untouched here). Picking also starts the
+  // clock, exactly like pressing Start.
+  useEffect(()=>{ const raw=sp.get("pick"); if(!raw || !exercises.length || !unitLoaded || !histLoaded || appliedPickRef.current===raw) return; appliedPickRef.current=raw;
+    const picked = buildPickedRows(parsePickParam(raw), exercises, history, unit, 3);
+    if(!picked.length) return;
+    setRows(prev=>mergePickedRows(prev, picked));
+    const g=sp.get("group"); if(g) setTitle(t=> t==="Workout" ? `${g} Workout` : t);
+    setStartedAt(prev=> prev ?? new Date().toISOString());
+    setMsg("Workout started from your picks — log sets and tick ✓ when a set is done; that starts your rest timer."); },[exercises,unitLoaded,histLoaded,history,unit]);
   function applyTemplate(id:string){ if(!unitLoaded){ setPendingTemplate(id); setTemplateId(id); return; } const t=templates.find((x:any)=>x._id===id); if(!t) return; setTemplateId(id); setProgramId(t.programId); setTitle(t.name);
     setRows((t.exercises||[]).map((e:any)=>{ const pf=prefillFor(e.exerciseId, e.targetRepMax||12);
       return { exerciseId:e.exerciseId, nameSnapshot:e.nameSnapshot, targetRepMax:e.targetRepMax||12, supersetGroup:e.supersetGroup||undefined,
